@@ -1,0 +1,29 @@
+[
+  {
+    "id": "phone",
+    "title": "Phone",
+    "file": "/models/phone.onnx",
+    "size": 320,
+    "labels": [
+      "phone"
+    ]
+  },
+  {
+    "id": "mouse",
+    "title": "Mouse",
+    "file": "/models/mouse.onnx",
+    "size": 320,
+    "labels": [
+      "mouse"
+    ]
+  },
+  {
+    "id": "charger",
+    "title": "Charger",
+    "file": "/models/charger.onnx",
+    "size": 320,
+    "labels": [
+      "charger"
+    ]
+  }
+]
