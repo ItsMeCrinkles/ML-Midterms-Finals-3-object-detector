@@ -7,6 +7,21 @@ function getBearerToken(req) {
   return header.slice(7).trim() || null;
 }
 
+function escapeIlike(value) {
+  return String(value || '').replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+function sanitizeOrSearch(value) {
+  const stripped = String(value || '').trim().replace(/[,()"']/g, ' ').replace(/\s+/g, ' ').trim();
+  return escapeIlike(stripped);
+}
+
+function parseBody(raw) {
+  if (typeof raw !== 'string') return raw && typeof raw === 'object' ? raw : {};
+  if (!raw.trim()) return {};
+  return JSON.parse(raw);
+}
+
 module.exports = async function handler(req, res) {
   try {
     const supabase = getSupabaseAdmin();
@@ -24,8 +39,17 @@ module.exports = async function handler(req, res) {
     }
 
     const user = authData.user;
-    const role = user.app_metadata?.role || user.user_metadata?.role || 'user';
-    const isAdmin = role === 'admin';
+    const { data: profile, error: profError } = await supabase
+      .from('profiles')
+      .select('role, is_active')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    if (profError) {
+      return res.status(500).json({ error: profError.message });
+    }
+
+    const isAdmin = profile?.role === 'admin' && profile?.is_active !== false;
 
     if (req.method === 'GET') {
       const { model, label, q, limit = '50' } = req.query || {};
@@ -44,10 +68,11 @@ module.exports = async function handler(req, res) {
         query = query.eq('model_name', model);
       }
       if (label && label !== 'all') {
-        query = query.ilike('summary_labels', `%${label}%`);
+        query = query.ilike('summary_labels', `%${escapeIlike(label)}%`);
       }
-      if (q && q.trim()) {
-        query = query.or(`source_name.ilike.%${q.trim()}%,model_name.ilike.%${q.trim()}%`);
+      const safeSearch = sanitizeOrSearch(q);
+      if (safeSearch) {
+        query = query.or(`source_name.ilike.%${safeSearch}%,model_name.ilike.%${safeSearch}%`);
       }
 
       const { data, error } = await query;
@@ -56,15 +81,23 @@ module.exports = async function handler(req, res) {
     }
 
     if (req.method === 'POST') {
-      const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+      let body;
+      try {
+        body = parseBody(req.body);
+      } catch {
+        return res.status(400).json({ error: 'Invalid JSON request body' });
+      }
+
       const {
         model_name,
         source_name = 'upload',
         mode = 'single',
         confidence_threshold = 0.5,
-        object_count = 0,
+        object_count,
+        objects_count,
         inference_ms = 0,
-        detections_json = [],
+        detections_json,
+        detections,
         summary_labels = ''
       } = body;
 
@@ -72,18 +105,27 @@ module.exports = async function handler(req, res) {
         return res.status(400).json({ error: 'model_name is required' });
       }
 
-      const countNum = Number(object_count) || 0;
+      const boxes = Array.isArray(detections_json)
+        ? detections_json
+        : (Array.isArray(detections) ? detections : []);
+      const rawCount = object_count ?? objects_count;
+      const countNum = rawCount !== undefined && rawCount !== null && Number.isFinite(Number(rawCount))
+        ? Math.max(0, Math.round(Number(rawCount)))
+        : boxes.length;
+      const thresholdNum = Number(confidence_threshold);
+      const inferenceNum = Number(inference_ms);
+
       const payload = {
         user_id: user.id,
-        model_name,
-        source_name,
-        mode,
-        confidence_threshold: Number(confidence_threshold) || 0.5,
+        model_name: String(model_name),
+        source_name: String(source_name || 'upload'),
+        mode: String(mode || 'single'),
+        confidence_threshold: Number.isFinite(thresholdNum) ? thresholdNum : 0.5,
         object_count: countNum,
         no_object_detected: countNum === 0,
-        inference_ms: Number(inference_ms) || 0,
-        summary_labels,
-        detections_json
+        inference_ms: Number.isFinite(inferenceNum) && inferenceNum >= 0 ? inferenceNum : 0,
+        summary_labels: String(summary_labels || ''),
+        detections_json: boxes
       };
 
       const { data, error } = await supabase

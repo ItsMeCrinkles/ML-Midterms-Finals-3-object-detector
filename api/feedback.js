@@ -24,8 +24,17 @@ module.exports = async function handler(req, res) {
     }
 
     const user = authData.user;
-    const role = user.app_metadata?.role || user.user_metadata?.role || 'user';
-    const isAdmin = role === 'admin';
+    const { data: profile, error: profError } = await supabase
+      .from('profiles')
+      .select('role, is_active')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    if (profError) {
+      return res.status(500).json({ error: profError.message });
+    }
+
+    const isAdmin = profile?.role === 'admin' && profile?.is_active !== false;
 
     if (req.method === 'GET') {
       const { detection_id, limit = '50' } = req.query || {};
@@ -52,7 +61,15 @@ module.exports = async function handler(req, res) {
     }
 
     if (req.method === 'POST') {
-      const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+      let body;
+      try {
+        body = typeof req.body === 'string'
+          ? (req.body.trim() ? JSON.parse(req.body) : {})
+          : (req.body && typeof req.body === 'object' ? req.body : {});
+      } catch {
+        return res.status(400).json({ error: 'Invalid JSON request body' });
+      }
+
       const {
         detection_id = null,
         feedback_type = body.issue_type || 'wrong_label',
@@ -60,6 +77,9 @@ module.exports = async function handler(req, res) {
         notes = body.details || ''
       } = body;
 
+      const cleanDetectionId = typeof detection_id === 'string'
+        ? (detection_id.trim() || null)
+        : (detection_id ?? null);
       const cleanType = String(feedback_type || '').trim();
       const cleanExpected = String(expected_label || '').trim();
       const cleanNotes = String(notes || '').trim();
@@ -68,10 +88,28 @@ module.exports = async function handler(req, res) {
         return res.status(400).json({ error: 'Provide feedback details' });
       }
 
+      if (cleanDetectionId !== null) {
+        const { data: detRow, error: detErr } = await supabase
+          .from('detections')
+          .select('id, user_id')
+          .eq('id', cleanDetectionId)
+          .maybeSingle();
+
+        if (detErr) {
+          return res.status(400).json({ error: 'Invalid detection_id.' });
+        }
+        if (!detRow) {
+          return res.status(404).json({ error: 'Linked detection record not found.' });
+        }
+        if (!isAdmin && detRow.user_id !== user.id) {
+          return res.status(403).json({ error: 'Cannot attach feedback to another user\'s detection.' });
+        }
+      }
+
       const { data, error } = await supabase
         .from('feedback')
         .insert([{
-          detection_id,
+          detection_id: cleanDetectionId,
           user_id: user.id,
           feedback_type: cleanType || 'wrong_label',
           expected_label: cleanExpected,

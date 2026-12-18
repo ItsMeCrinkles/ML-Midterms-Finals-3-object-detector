@@ -1,6 +1,12 @@
 // api/analytics.js
 const { getSupabaseAdmin } = require('../lib/supabaseServer');
 
+function getBearerToken(req) {
+  const header = req.headers.authorization || req.headers.Authorization || '';
+  if (!header.startsWith('Bearer ')) return null;
+  return header.slice(7).trim() || null;
+}
+
 module.exports = async function handler(req, res) {
   if (req.method !== 'GET') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -8,11 +14,43 @@ module.exports = async function handler(req, res) {
 
   try {
     const supabase = getSupabaseAdmin();
-    const { data, error } = await supabase
+    const token = getBearerToken(req);
+
+    if (!token) {
+      return res.status(401).json({
+        error: 'Authentication required. Guest analytics stay local in the browser.'
+      });
+    }
+
+    const { data: authData, error: authError } = await supabase.auth.getUser(token);
+    if (authError || !authData?.user) {
+      return res.status(401).json({ error: 'Invalid or expired session token.' });
+    }
+
+    const user = authData.user;
+    const { data: profile, error: profError } = await supabase
+      .from('profiles')
+      .select('role, is_active')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    if (profError) {
+      return res.status(500).json({ error: profError.message });
+    }
+
+    const isAdmin = profile?.role === 'admin' && profile?.is_active !== false;
+
+    let query = supabase
       .from('detections')
       .select('model_name, object_count, no_object_detected, inference_ms, summary_labels, created_at')
       .order('created_at', { ascending: false })
       .limit(1000);
+
+    if (!isAdmin) {
+      query = query.eq('user_id', user.id);
+    }
+
+    const { data, error } = await query;
 
     if (error) {
       return res.status(500).json({ error: error.message });
@@ -51,6 +89,7 @@ module.exports = async function handler(req, res) {
     }));
 
     return res.status(200).json({
+      scope: isAdmin ? 'all' : 'user',
       total_runs: totalRuns,
       total_objects: totalObjects,
       avg_inference_ms: totalRuns ? Number((totalLatency / totalRuns).toFixed(2)) : 0,
