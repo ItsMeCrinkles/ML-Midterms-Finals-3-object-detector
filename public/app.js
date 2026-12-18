@@ -3,12 +3,25 @@
 const $ = id => document.getElementById(id);
 const controls = $("detector"), picker = $("photo"), preview = $("result");
 let models = [], photo = null, busy = false, imageTicket = 0, currentImageName = "";
+let cameraStream = null, cameraLoopId = null, cameraBusy = false;
+
+function setBatchAndCameraDisabled(disabled) {
+  const batchInput = $("batch-photos");
+  const batchBtn = $("run-batch");
+  const camToggle = $("camera-toggle");
+  const camPersist = $("camera-persist");
+  if (batchInput) batchInput.disabled = disabled || busy;
+  if (batchBtn) batchBtn.disabled = disabled || busy || !(batchInput?.files?.length);
+  if (camToggle) camToggle.disabled = disabled;
+  if (camPersist) camPersist.disabled = disabled;
+}
 
 function lock() {
   controls.disabled = busy || !models.length;
   picker.disabled = $("confidence").disabled = busy;
   $("detect").disabled = busy || !models.length || !photo;
   $("samples").querySelectorAll("button").forEach(button => button.disabled = busy);
+  setBatchAndCameraDisabled(!models.length);
 }
 
 const palette = ["#ffb323","#35dca1","#6cc5ff","#e98cff","#ff8e79"];
@@ -17,16 +30,17 @@ function color(label) {
   const n = example[label] ?? Array.from(label).reduce((sum,c) => sum + c.codePointAt(0), 0) % palette.length;
   return palette[n];
 }
-function display(boxes) {
+
+function drawFrameDetections(source, naturalWidth, naturalHeight, boxes) {
   $("list").replaceChildren();
   $("count").textContent = boxes.length + (boxes.length === 1 ? " object" : " objects");
-  if (!photo) return;
-  const ratio = Math.min(1, 1600 / Math.max(photo.naturalWidth, photo.naturalHeight));
-  preview.width = Math.max(1, Math.round(photo.naturalWidth * ratio));
-  preview.height = Math.max(1, Math.round(photo.naturalHeight * ratio));
+  if (!naturalWidth || !naturalHeight) return;
+  const ratio = Math.min(1, 1600 / Math.max(naturalWidth, naturalHeight));
+  preview.width = Math.max(1, Math.round(naturalWidth * ratio));
+  preview.height = Math.max(1, Math.round(naturalHeight * ratio));
   const ctx = preview.getContext("2d");
-  ctx.drawImage(photo, 0, 0, preview.width, preview.height);
-  const sx = preview.width / photo.naturalWidth, sy = preview.height / photo.naturalHeight;
+  ctx.drawImage(source, 0, 0, preview.width, preview.height);
+  const sx = preview.width / naturalWidth, sy = preview.height / naturalHeight;
   const font = Math.max(15, Math.round(Math.max(preview.width, preview.height) / 35));
   ctx.font = "bold " + font + "px sans-serif"; ctx.lineWidth = Math.max(3, font / 5);
   for (const box of boxes) {
@@ -51,6 +65,16 @@ function display(boxes) {
     $("list").append(li);
   }
 }
+
+function display(boxes) {
+  if (!photo) {
+    $("list").replaceChildren();
+    $("count").textContent = "0 objects";
+    return;
+  }
+  drawFrameDetections(photo, photo.naturalWidth, photo.naturalHeight, boxes);
+}
+
 async function loadPhoto(url, description, isObjectURL = false) {
   const ticket = ++imageTicket;
   photo = null; preview.hidden = true; $("empty").hidden = false; display([]); lock();
@@ -79,8 +103,9 @@ controls.addEventListener("change", resetResults);
 $("confidence").addEventListener("input", () => {
   $("threshold").textContent = $("confidence").value + "%"; resetResults();
 });
-async function persistDetectionRun({ modelName, threshold, inferenceMs, detections, imageName = "" }) {
+async function persistDetectionRun({ modelName, threshold, inferenceMs, detections, imageName = "", mode = "single" }) {
   if (!window.AppPersistence?.saveRun) return;
+  if (window.AppPersistence?.isAuthenticated && !window.AppPersistence.isAuthenticated()) return;
   const list = Array.isArray(detections) ? detections : [];
   const count = list.length;
   const labels = [...new Set(list.map(d => d.label).filter(Boolean))];
@@ -88,7 +113,7 @@ async function persistDetectionRun({ modelName, threshold, inferenceMs, detectio
     await window.AppPersistence.saveRun({
       model_name: modelName || "all",
       source_name: imageName || "upload",
-      mode: "single",
+      mode,
       confidence_threshold: Number(threshold ?? 0.25),
       inference_ms: Math.round(inferenceMs ?? 0),
       objects_count: count,
@@ -103,6 +128,32 @@ async function persistDetectionRun({ modelName, threshold, inferenceMs, detectio
     console.warn("Failed to persist detection:", err);
   }
 }
+
+async function runDetectionOnSource(source, width, height, { modelName, threshold, sourceName, mode, persist }) {
+  const selection = controls.value === "*" ? models : models.filter(m => m.id === controls.value);
+  const startedAt = performance.now();
+  const boxes = [];
+  for (const model of selection) {
+    boxes.push(...await Detector.run(source, model, threshold));
+  }
+  const inferenceMs = performance.now() - startedAt;
+  boxes.sort((a, b) => b.score - a.score);
+  preview.hidden = false;
+  $("empty").hidden = true;
+  drawFrameDetections(source, width, height, boxes);
+  if (persist) {
+    await persistDetectionRun({
+      modelName,
+      threshold,
+      inferenceMs,
+      detections: boxes,
+      imageName: sourceName,
+      mode
+    });
+  }
+  return { boxes, inferenceMs };
+}
+
 $("detect").addEventListener("click", async () => {
   if (busy || !photo) return;
   busy = true; lock(); display([]);
@@ -123,12 +174,137 @@ $("detect").addEventListener("click", async () => {
       threshold,
       inferenceMs,
       detections: boxes,
-      imageName: currentImageName
+      imageName: currentImageName,
+      mode: "single"
     });
   } catch (e) {
     $("status").textContent = "Detection failed. Check the model file and runtime in Network. " + e.message;
   } finally { busy = false; lock(); }
 });
+
+$("batch-photos")?.addEventListener("change", () => {
+  setBatchAndCameraDisabled(!models.length);
+});
+
+$("run-batch")?.addEventListener("click", async () => {
+  const files = Array.from($("batch-photos")?.files || []);
+  if (busy || !files.length || !models.length) return;
+  stopCamera();
+  busy = true; lock();
+  const threshold = Number($("confidence").value) / 100;
+  const modelName = controls.value === "*" ? "all" : controls.value;
+  let totalObjects = 0;
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      $("status").textContent = `Batch ${i + 1}/${files.length}: ${file.name}…`;
+      const url = URL.createObjectURL(file);
+      try {
+        const img = new Image();
+        img.src = url;
+        await img.decode();
+        photo = img;
+        currentImageName = file.name;
+        $("file-name").textContent = file.name;
+        const { boxes } = await runDetectionOnSource(img, img.naturalWidth, img.naturalHeight, {
+          modelName,
+          threshold,
+          sourceName: file.name,
+          mode: "batch",
+          persist: true
+        });
+        totalObjects += boxes.length;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+    $("status").textContent = `Batch complete (${files.length} images, ${totalObjects} objects).`;
+  } catch (e) {
+    $("status").textContent = "Batch detection failed: " + e.message;
+  } finally { busy = false; lock(); }
+});
+
+function stopCamera() {
+  if (cameraLoopId) {
+    clearTimeout(cameraLoopId);
+    cameraLoopId = null;
+  }
+  if (cameraStream) {
+    cameraStream.getTracks().forEach(t => t.stop());
+    cameraStream = null;
+  }
+  const video = $("camera-feed");
+  if (video) {
+    video.pause();
+    video.srcObject = null;
+    video.hidden = true;
+  }
+  const toggle = $("camera-toggle");
+  if (toggle) toggle.textContent = "Start camera";
+}
+
+async function cameraTick() {
+  const video = $("camera-feed");
+  if (!cameraStream || !video || video.hidden) return;
+  if (!cameraBusy && video.readyState >= 2 && models.length) {
+    cameraBusy = true;
+    try {
+      const threshold = Number($("confidence").value) / 100;
+      const modelName = controls.value === "*" ? "all" : controls.value;
+      const saveSnapshot = Boolean($("camera-persist")?.checked);
+      const { boxes, inferenceMs } = await runDetectionOnSource(
+        video,
+        video.videoWidth,
+        video.videoHeight,
+        {
+          modelName,
+          threshold,
+          sourceName: "webcam",
+          mode: "camera",
+          persist: saveSnapshot
+        }
+      );
+      if (saveSnapshot) $("camera-persist").checked = false;
+      $("status").textContent = `Live camera (${Math.round(inferenceMs)} ms) — ${boxes.length} objects`;
+    } catch (e) {
+      $("status").textContent = "Camera inference error: " + e.message;
+    } finally {
+      cameraBusy = false;
+    }
+  }
+  cameraLoopId = setTimeout(cameraTick, 350);
+}
+
+$("camera-toggle")?.addEventListener("click", async () => {
+  if (cameraStream) {
+    stopCamera();
+    $("status").textContent = "Camera stopped.";
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    $("status").textContent = "Camera API not supported in this browser.";
+    return;
+  }
+  try {
+    cameraStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" } },
+      audio: false
+    });
+    const video = $("camera-feed");
+    video.srcObject = cameraStream;
+    video.hidden = false;
+    await video.play();
+    $("camera-toggle").textContent = "Stop camera";
+    $("status").textContent = "Camera live…";
+    cameraTick();
+  } catch (e) {
+    stopCamera();
+    $("status").textContent = "Camera permission denied or unavailable: " + e.message;
+  }
+});
+
+window.AppCamera = { stop: stopCamera };
+
 async function start() {
   try {
     if (!globalThis.ort) throw new Error("Browser runtime missing from /vendor/.");
