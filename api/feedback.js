@@ -1,9 +1,31 @@
 // api/feedback.js
 const { getSupabaseAdmin } = require('../lib/supabaseServer');
 
+function getBearerToken(req) {
+  const header = req.headers.authorization || req.headers.Authorization || '';
+  if (!header.startsWith('Bearer ')) return null;
+  return header.slice(7).trim() || null;
+}
+
 module.exports = async function handler(req, res) {
   try {
     const supabase = getSupabaseAdmin();
+    const token = getBearerToken(req);
+
+    if (!token) {
+      return res.status(401).json({
+        error: 'Authentication required. Guest feedback stays local in the browser.'
+      });
+    }
+
+    const { data: authData, error: authError } = await supabase.auth.getUser(token);
+    if (authError || !authData?.user) {
+      return res.status(401).json({ error: 'Invalid or expired session token.' });
+    }
+
+    const user = authData.user;
+    const role = user.app_metadata?.role || user.user_metadata?.role || 'user';
+    const isAdmin = role === 'admin';
 
     if (req.method === 'GET') {
       const { detection_id, limit = '50' } = req.query || {};
@@ -15,6 +37,9 @@ module.exports = async function handler(req, res) {
         .order('created_at', { ascending: false })
         .limit(safeLimit);
 
+      if (!isAdmin) {
+        query = query.eq('user_id', user.id);
+      }
       if (detection_id) {
         query = query.eq('detection_id', detection_id);
       }
@@ -30,13 +55,16 @@ module.exports = async function handler(req, res) {
       const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
       const {
         detection_id = null,
-        user_id = null,
-        feedback_type = 'incorrect_label',
+        feedback_type = body.issue_type || 'wrong_label',
         expected_label = '',
-        notes = ''
+        notes = body.details || ''
       } = body;
 
-      if (!feedback_type && !notes.trim() && !expected_label.trim()) {
+      const cleanType = String(feedback_type || '').trim();
+      const cleanExpected = String(expected_label || '').trim();
+      const cleanNotes = String(notes || '').trim();
+
+      if (!cleanType && !cleanNotes && !cleanExpected) {
         return res.status(400).json({ error: 'Provide feedback details' });
       }
 
@@ -44,10 +72,10 @@ module.exports = async function handler(req, res) {
         .from('feedback')
         .insert([{
           detection_id,
-          user_id,
-          feedback_type,
-          expected_label: String(expected_label || '').trim(),
-          notes: String(notes || '').trim()
+          user_id: user.id,
+          feedback_type: cleanType || 'wrong_label',
+          expected_label: cleanExpected,
+          notes: cleanNotes
         }])
         .select()
         .single();
