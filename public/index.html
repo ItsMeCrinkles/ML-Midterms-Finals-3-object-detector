@@ -38,7 +38,21 @@
       </section>
       <section class="viewer" aria-label="Preview and detections">
         <div class="preview" id="preview"><p id="empty">Your photo will appear here.</p><canvas id="result" hidden aria-label="Photo with detection boxes"></canvas></div>
-        <div class="results"><div class="result-heading"><h2>Detections</h2><span id="count">0 objects</span></div><ul id="list"></ul></div>
+        <div class="results">
+          <div class="result-heading">
+            <h2>Detections</h2>
+            <div class="result-meta">
+              <span id="count">0 objects</span>
+              <span id="inference-time" class="inference-time" aria-live="polite">Inference time: —</span>
+              <button type="button" id="download-annotated" class="secondary-btn" disabled>Download Annotated PNG</button>
+            </div>
+          </div>
+          <div id="no-object-banner" class="no-object-banner" role="status" aria-live="polite" hidden>
+            No object detected above the selected confidence threshold (0 objects).
+          </div>
+          <ul id="list"></ul>
+          <div id="batch-summary" class="batch-summary" hidden></div>
+        </div>
         <section class="feedback-card" aria-label="Report Incorrect Detection">
           <h3>Report Incorrect Detection</h3>
           <div class="feedback-row">

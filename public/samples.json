@@ -1,17 +1,17 @@
 [
   {
-    "title": "Entrance",
-    "file": "/examples/entrance.jpg",
-    "description": "Entrance and steps \u00b7 Brian Giesen"
+    "title": "Phone",
+    "file": "/examples/phone.jpg",
+    "description": "Sample phone photo (phone.jpg)"
   },
   {
-    "title": "Doors",
-    "file": "/examples/doors.jpg",
-    "description": "Doorway \u00b7 www.louvrepourtous.fr"
+    "title": "Mouse",
+    "file": "/examples/mouse.jpg",
+    "description": "Sample mouse photo (mouse.jpg)"
   },
   {
-    "title": "Riders",
-    "file": "/examples/riders.jpg",
-    "description": "Motorcycle riders \u00b7 Dave Conner"
+    "title": "Charger",
+    "file": "/examples/charger.jpg",
+    "description": "Sample charger photo (charger.jpg)"
   }
 ]

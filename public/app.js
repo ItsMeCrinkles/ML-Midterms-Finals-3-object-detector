@@ -2,9 +2,85 @@
 
 const $ = id => document.getElementById(id);
 const controls = $("detector"), picker = $("photo"), preview = $("result");
+const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const ALLOWED_IMAGE_EXT = /\.(jpe?g|png|webp)$/i;
 let models = [], photo = null, busy = false, imageTicket = 0, currentImageName = "";
 let cameraStream = null, cameraLoopId = null, cameraBusy = false, cameraFrameCanvas = null, cameraEpoch = 0;
 let lastRunMeta = null;
+
+function isSupportedImageFile(file) {
+  if (!file) return false;
+  const type = String(file.type || "").toLowerCase();
+  const name = String(file.name || "");
+  const hasExt = /\.[a-z0-9]+$/i.test(name);
+  if (type && !ALLOWED_IMAGE_TYPES.has(type)) return false;
+  if (hasExt && !ALLOWED_IMAGE_EXT.test(name)) return false;
+  return Boolean(type || ALLOWED_IMAGE_EXT.test(name));
+}
+
+function setNoObjectBanner(visible) {
+  const banner = $("no-object-banner");
+  if (banner) banner.hidden = !visible;
+}
+
+function setInferenceTime(ms) {
+  const infEl = $("inference-time");
+  if (!infEl) return;
+  if (typeof ms === "number" && Number.isFinite(ms)) {
+    infEl.textContent = `Inference time: ${ms.toFixed(1)} ms`;
+  } else {
+    infEl.textContent = "Inference time: —";
+  }
+}
+
+function clearBatchSummary() {
+  const el = $("batch-summary");
+  if (!el) return;
+  el.hidden = true;
+  el.replaceChildren();
+}
+
+function renderBatchSummary(results) {
+  const el = $("batch-summary");
+  if (!el) return;
+  el.replaceChildren();
+  if (!results.length) {
+    el.hidden = true;
+    return;
+  }
+  const heading = document.createElement("h3");
+  heading.textContent = `Batch results (${results.length} ${results.length === 1 ? "file" : "files"})`;
+  const ul = document.createElement("ul");
+  for (const item of results) {
+    const li = document.createElement("li");
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = item.name;
+    const outcomeSpan = document.createElement("span");
+    if (item.error) {
+      outcomeSpan.className = "batch-err";
+      outcomeSpan.textContent = `Skipped: ${item.error}`;
+    } else if (item.count === 0) {
+      outcomeSpan.className = "batch-zero";
+      outcomeSpan.textContent = `No object detected (0 objects, ${item.inferenceMs.toFixed(1)} ms)`;
+    } else {
+      const labelText = item.labels.length ? ` — ${item.labels.join(", ")}` : "";
+      outcomeSpan.textContent = `${item.count} ${item.count === 1 ? "object" : "objects"}${labelText} (${item.inferenceMs.toFixed(1)} ms)`;
+    }
+    li.append(nameSpan, outcomeSpan);
+    ul.append(li);
+  }
+  el.append(heading, ul);
+  el.hidden = false;
+}
+
+function clearRunState() {
+  lastRunMeta = null;
+  setNoObjectBanner(false);
+  setInferenceTime(null);
+  clearBatchSummary();
+  const fbStatus = $("feedback-status");
+  if (fbStatus) fbStatus.textContent = "";
+}
 
 function setBatchAndCameraDisabled(disabled) {
   const batchInput = $("batch-photos");
@@ -18,13 +94,17 @@ function setBatchAndCameraDisabled(disabled) {
 }
 
 function lock() {
-  controls.disabled = busy || !models.length;
-  picker.disabled = $("confidence").disabled = busy;
-  $("detect").disabled = busy || !models.length || !photo;
-  $("samples").querySelectorAll("button").forEach(button => button.disabled = busy);
-  setBatchAndCameraDisabled(!models.length);
+  const authLocked = Boolean(window.AppPersistence?.isAuthenticated && !window.AppPersistence.isAuthenticated());
+  const blocked = authLocked || busy;
+  controls.disabled = blocked || !models.length;
+  picker.disabled = $("confidence").disabled = blocked;
+  $("detect").disabled = blocked || !models.length || !photo;
+  $("samples").querySelectorAll("button").forEach(button => { button.disabled = blocked; });
+  setBatchAndCameraDisabled(authLocked || !models.length);
   const dlBtn = $("download-annotated");
-  if (dlBtn) dlBtn.disabled = busy || preview.hidden || !preview.width || !preview.height;
+  if (dlBtn) dlBtn.disabled = blocked || preview.hidden || !preview.width || !preview.height;
+  const fbSubmit = $("feedback-submit");
+  if (fbSubmit) fbSubmit.disabled = blocked;
 }
 
 const palette = ["#ffb323","#35dca1","#6cc5ff","#e98cff","#ff8e79"];
@@ -80,9 +160,17 @@ function display(boxes) {
   drawFrameDetections(photo, photo.naturalWidth, photo.naturalHeight, boxes);
 }
 
-async function loadPhoto(url, description, isObjectURL = false) {
+async function loadPhoto(url, description, isObjectURL = false, isSample = false) {
   const ticket = ++imageTicket;
-  photo = null; preview.hidden = true; $("empty").hidden = false; display([]); lock();
+  photo = null;
+  lastRunMeta = null;
+  preview.hidden = true;
+  $("empty").hidden = false;
+  setNoObjectBanner(false);
+  setInferenceTime(null);
+  clearBatchSummary();
+  display([]);
+  lock();
   try {
     const next = new Image(); next.src = url; await next.decode();
     if (ticket !== imageTicket) return;
@@ -91,7 +179,12 @@ async function loadPhoto(url, description, isObjectURL = false) {
     $("file-name").textContent = description; display([]);
     $("status").textContent = "Photo ready. Select Detect objects.";
   } catch {
-    if (ticket === imageTicket) $("status").textContent = "This image could not be opened. Choose a JPG, PNG or WebP.";
+    if (ticket === imageTicket) {
+      $("file-name").textContent = "JPG, PNG or WebP";
+      $("status").textContent = isSample
+        ? `Sample image not found (${url}). Place phone.jpg, mouse.jpg, and charger.jpg in public/examples/ or upload your own JPG, PNG, or WebP photo.`
+        : "This image could not be opened or is corrupted. Choose a valid JPG, PNG, or WebP image.";
+    }
   } finally {
     if (isObjectURL) URL.revokeObjectURL(url);
     lock();
@@ -99,12 +192,33 @@ async function loadPhoto(url, description, isObjectURL = false) {
 }
 
 function resetResults() {
+  lastRunMeta = null;
+  setNoObjectBanner(false);
+  setInferenceTime(null);
+  clearBatchSummary();
   if (photo) { display([]); $("status").textContent = "Select Detect objects to apply this setting."; }
 }
 
 picker.addEventListener("change", () => {
   const file = picker.files[0];
-  if (file) loadPhoto(URL.createObjectURL(file), file.name, true);
+  if (!file) return;
+  if (!isSupportedImageFile(file)) {
+    picker.value = "";
+    photo = null;
+    currentImageName = "";
+    lastRunMeta = null;
+    preview.hidden = true;
+    $("empty").hidden = false;
+    setNoObjectBanner(false);
+    setInferenceTime(null);
+    clearBatchSummary();
+    display([]);
+    $("file-name").textContent = "JPG, PNG or WebP";
+    $("status").textContent = `Unsupported file type (${file.name || file.type || "unknown"}). Please select a JPG, PNG, or WebP image.`;
+    lock();
+    return;
+  }
+  loadPhoto(URL.createObjectURL(file), file.name, true, false);
 });
 controls.addEventListener("change", resetResults);
 $("confidence").addEventListener("input", () => {
@@ -112,6 +226,7 @@ $("confidence").addEventListener("input", () => {
 });
 
 async function persistDetectionRun({ modelName, threshold, inferenceMs, detections, imageName = "", mode = "single" }) {
+  lastRunMeta = null;
   if (!window.AppPersistence?.saveRun) return null;
   if (window.AppPersistence?.isAuthenticated && !window.AppPersistence.isAuthenticated()) return null;
   const list = Array.isArray(detections) ? detections : [];
@@ -133,15 +248,17 @@ async function persistDetectionRun({ modelName, threshold, inferenceMs, detectio
   };
   try {
     const saved = await window.AppPersistence.saveRun(payload);
-    lastRunMeta = {
-      detection_id: saved?.id || saved?.detection?.id || null,
+    const savedId = saved?.id || saved?.detection?.id || null;
+    lastRunMeta = savedId ? {
+      detection_id: savedId,
       model_name: payload.model_name,
       source_name: payload.source_name,
       summary_labels: payload.summary_labels
-    };
+    } : null;
     return saved;
   } catch (err) {
     console.warn("Failed to persist detection:", err);
+    lastRunMeta = null;
     return null;
   }
 }
@@ -160,18 +277,30 @@ async function runDetectionOnSource(source, width, height, { modelName, threshol
   preview.hidden = false;
   $("empty").hidden = true;
   drawFrameDetections(source, width, height, boxes);
-  const infEl = $("inference-time");
-  if (infEl) infEl.textContent = `Inference time: ${inferenceMs.toFixed(1)} ms`;
+  setInferenceTime(inferenceMs);
+  setNoObjectBanner(boxes.length === 0);
   if (persist) {
     await persistDetectionRun({
       modelName, threshold, inferenceMs, detections: boxes, imageName: sourceName, mode
     });
+  } else {
+    lastRunMeta = null;
   }
   return { boxes, inferenceMs, aborted: false };
 }
 
 $("detect").addEventListener("click", async () => {
-  if (busy || !photo) return;
+  if (busy) return;
+  if (!photo) {
+    $("status").textContent = "Please choose a JPG, PNG, or WebP photo before running detection.";
+    lock();
+    return;
+  }
+  stopCamera();
+  lastRunMeta = null;
+  setNoObjectBanner(false);
+  setInferenceTime(null);
+  clearBatchSummary();
   busy = true; lock(); display([]);
   const selection = controls.value === "*" ? models : models.filter(m => m.id === controls.value);
   const threshold = Number($("confidence").value) / 100;
@@ -183,15 +312,20 @@ $("detect").addEventListener("click", async () => {
       boxes.push(...await Detector.run(photo, model, threshold));
     }
     const inferenceMs = performance.now() - startedAt;
-    boxes.sort((a, b) => b.score - a.score); display(boxes);
-    const infEl = $("inference-time");
-    if (infEl) infEl.textContent = `Inference time: ${inferenceMs.toFixed(1)} ms`;
-    $("status").textContent = boxes.length ? "Detection complete." : "No objects met this threshold.";
+    boxes.sort((a, b) => b.score - a.score);
+    display(boxes);
+    setInferenceTime(inferenceMs);
+    setNoObjectBanner(boxes.length === 0);
+    $("status").textContent = boxes.length
+      ? `Detection complete (${boxes.length} ${boxes.length === 1 ? "object" : "objects"}, ${inferenceMs.toFixed(1)} ms).`
+      : `No object detected above ${Math.round(threshold * 100)}% confidence (${inferenceMs.toFixed(1)} ms).`;
     await persistDetectionRun({
       modelName: controls.value === "*" ? "all" : controls.value,
       threshold, inferenceMs, detections: boxes, imageName: currentImageName, mode: "single"
     });
   } catch (e) {
+    lastRunMeta = null;
+    setNoObjectBanner(false);
     $("status").textContent = "Detection failed. Check the model file and runtime in Network. " + e.message;
   } finally { busy = false; lock(); }
 });
@@ -223,9 +357,15 @@ $("feedback-submit")?.addEventListener("click", async () => {
     const saved = await window.AppPersistence.sendFeedback(payload);
     if ($("feedback-notes")) $("feedback-notes").value = "";
     if (statusEl) {
-      statusEl.textContent = saved
-        ? (window.AppPersistence.isGuest?.() ? "Feedback saved locally (Guest)." : "Feedback submitted.")
-        : "Sign in to submit feedback.";
+      if (!saved) {
+        statusEl.textContent = "Sign in to submit feedback.";
+      } else {
+        const linkedId = saved.detection_id || payload.detection_id;
+        const linkNote = linkedId ? ` (linked to detection ${linkedId})` : " (no saved detection linked)";
+        statusEl.textContent = window.AppPersistence.isGuest?.()
+          ? `Feedback saved locally in Guest mode${linkNote}.`
+          : `Feedback submitted${linkNote}.`;
+      }
     }
   } catch (err) {
     if (statusEl) statusEl.textContent = "Feedback failed: " + err.message;
@@ -235,29 +375,73 @@ $("feedback-submit")?.addEventListener("click", async () => {
 $("batch-photos")?.addEventListener("change", () => setBatchAndCameraDisabled(!models.length));
 
 $("run-batch")?.addEventListener("click", async () => {
+  if (busy || !models.length) return;
   const files = Array.from($("batch-photos")?.files || []);
-  if (busy || !files.length || !models.length) return;
+  if (!files.length) {
+    $("status").textContent = "Select one or more JPG, PNG, or WebP images before running batch detection.";
+    lock();
+    return;
+  }
   stopCamera();
+  lastRunMeta = null;
+  setNoObjectBanner(false);
+  setInferenceTime(null);
+  clearBatchSummary();
   busy = true; lock();
   const threshold = Number($("confidence").value) / 100;
   const modelName = controls.value === "*" ? "all" : controls.value;
   let totalObjects = 0;
+  let succeeded = 0;
+  let failed = 0;
+  let lastValidCount = null;
+  const batchResults = [];
   try {
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
       $("status").textContent = `Batch ${i + 1}/${files.length}: ${file.name}…`;
+      if (!isSupportedImageFile(file)) {
+        failed += 1;
+        batchResults.push({ name: file.name, error: "Unsupported file type (use JPG, PNG, or WebP)" });
+        renderBatchSummary(batchResults);
+        continue;
+      }
       const url = URL.createObjectURL(file);
       try {
         const img = new Image(); img.src = url; await img.decode();
         photo = img; currentImageName = file.name; $("file-name").textContent = file.name;
-        const { boxes } = await runDetectionOnSource(img, img.naturalWidth, img.naturalHeight, {
+        const { boxes, inferenceMs } = await runDetectionOnSource(img, img.naturalWidth, img.naturalHeight, {
           modelName, threshold, sourceName: file.name, mode: "batch", persist: true
         });
+        succeeded += 1;
         totalObjects += boxes.length;
-      } finally { URL.revokeObjectURL(url); }
+        lastValidCount = boxes.length;
+        batchResults.push({
+          name: file.name,
+          count: boxes.length,
+          inferenceMs,
+          labels: [...new Set(boxes.map(b => b.label).filter(Boolean))]
+        });
+      } catch (fileErr) {
+        failed += 1;
+        const detail = fileErr?.message && !/decode/i.test(fileErr.message)
+          ? fileErr.message
+          : "Corrupt or unreadable image";
+        batchResults.push({ name: file.name, error: detail });
+      } finally {
+        URL.revokeObjectURL(url);
+        renderBatchSummary(batchResults);
+      }
     }
-    $("status").textContent = `Batch complete (${files.length} images, ${totalObjects} objects).`;
+    if (succeeded === 0) {
+      setNoObjectBanner(false);
+      $("status").textContent = `Batch finished with errors: all ${failed} selected ${failed === 1 ? "file was" : "files were"} unsupported or unreadable. Choose valid JPG, PNG, or WebP images.`;
+    } else {
+      setNoObjectBanner(lastValidCount === 0);
+      const skipNote = failed ? `, ${failed} skipped` : "";
+      $("status").textContent = `Batch complete (${succeeded}/${files.length} images processed, ${totalObjects} objects${skipNote}).`;
+    }
   } catch (e) {
+    setNoObjectBanner(false);
     $("status").textContent = "Batch detection failed: " + e.message;
   } finally { busy = false; lock(); }
 });
@@ -292,6 +476,20 @@ function stopCamera() {
   if (toggle) toggle.textContent = "Start camera";
 }
 
+function formatCameraError(err) {
+  const name = err?.name || "";
+  if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+    return "Camera permission denied. Allow camera access in your browser settings and select Start camera to try again.";
+  }
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    return "No camera device was found. Connect a camera or upload a JPG, PNG, or WebP image instead.";
+  }
+  if (name === "NotReadableError" || name === "TrackStartError") {
+    return "Camera is currently busy or unavailable. Close other apps using the camera and try again.";
+  }
+  return "Camera unavailable: " + (err?.message || name || "Unknown error") + ". You can still upload images.";
+}
+
 async function cameraTick(epoch = cameraEpoch) {
   const video = $("camera-feed");
   if (epoch !== cameraEpoch || !cameraStream || !video || video.hidden) return;
@@ -309,7 +507,9 @@ async function cameraTick(epoch = cameraEpoch) {
         );
         if (!aborted && epoch === cameraEpoch) {
           if (saveSnapshot) $("camera-persist").checked = false;
-          $("status").textContent = `Live camera (${Math.round(inferenceMs)} ms) — ${boxes.length} objects`;
+          $("status").textContent = boxes.length
+            ? `Live camera (${Math.round(inferenceMs)} ms) — ${boxes.length} ${boxes.length === 1 ? "object" : "objects"}`
+            : `Live camera (${Math.round(inferenceMs)} ms) — No object detected`;
         }
       }
     } catch (e) {
@@ -320,8 +520,13 @@ async function cameraTick(epoch = cameraEpoch) {
 }
 
 $("camera-toggle")?.addEventListener("click", async () => {
-  if (cameraStream) { stopCamera(); $("status").textContent = "Camera stopped."; return; }
-  if (!navigator.mediaDevices?.getUserMedia) { $("status").textContent = "Camera API not supported in this browser."; return; }
+  if (cameraStream) { stopCamera(); $("status").textContent = "Camera stopped."; lock(); return; }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    $("status").textContent = "Camera API is not supported in this browser. Upload a JPG, PNG, or WebP image instead.";
+    lock();
+    return;
+  }
+  clearBatchSummary();
   const epoch = ++cameraEpoch;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
@@ -333,14 +538,17 @@ $("camera-toggle")?.addEventListener("click", async () => {
     if (epoch !== cameraEpoch) { stopCamera(); return; }
     $("camera-toggle").textContent = "Stop camera";
     $("status").textContent = "Camera live…";
+    lock();
     cameraTick(epoch);
   } catch (e) {
     stopCamera();
-    $("status").textContent = "Camera permission denied or unavailable: " + e.message;
+    $("status").textContent = formatCameraError(e);
+    lock();
   }
 });
 
 window.AppCamera = { stop: stopCamera };
+window.AppDetector = { syncControls: lock, clearRunState };
 
 async function start() {
   try {
@@ -356,7 +564,7 @@ async function start() {
     const res = await fetch("/samples.json");
     if (res.ok) for (const sample of await res.json()) {
       const button = document.createElement("button"); button.type = "button"; button.textContent = sample.title;
-      button.onclick = () => { picker.value = ""; loadPhoto(sample.file, sample.description); };
+      button.onclick = () => { picker.value = ""; loadPhoto(sample.file, sample.description, false, true); };
       $("samples").append(button);
     }
   } catch (e) { $("status").textContent = e.message; }
