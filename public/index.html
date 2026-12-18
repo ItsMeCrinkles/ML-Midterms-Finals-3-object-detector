@@ -39,19 +39,19 @@
       <section class="viewer" aria-label="Preview and detections">
         <div class="preview" id="preview"><p id="empty">Your photo will appear here.</p><canvas id="result" hidden aria-label="Photo with detection boxes"></canvas></div>
         <div class="results"><div class="result-heading"><h2>Detections</h2><span id="count">0 objects</span></div><ul id="list"></ul></div>
-        <section class="feedback-box" aria-label="Report Incorrect Detection" style="margin-top:16px;padding-top:14px;border-top:1px solid #d5ddd8;">
-          <h3 style="margin:0 0 10px;font-size:1rem;color:#132c25;">Report Incorrect Detection</h3>
-          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-            <select id="feedback-type" aria-label="Feedback type" style="padding:8px 10px;border:1px solid #c9d4ce;border-radius:6px;background:#fff;">
+        <section class="feedback-card" aria-label="Report Incorrect Detection">
+          <h3>Report Incorrect Detection</h3>
+          <div class="feedback-row">
+            <select id="feedback-type" aria-label="Feedback type">
               <option value="wrong_label">Wrong label</option>
               <option value="false_positive">False detection</option>
               <option value="missed_object">Missed object</option>
               <option value="bad_box">Inaccurate box</option>
             </select>
-            <input id="feedback-notes" type="text" placeholder="Optional details..." aria-label="Optional details" style="flex:1 1 200px;padding:8px 10px;border:1px solid #c9d4ce;border-radius:6px;background:#fff;">
-            <button id="feedback-submit" type="button" style="padding:8px 14px;border:1px solid #c9d4ce;border-radius:6px;background:#eef2f0;font-weight:600;cursor:pointer;">Submit Feedback</button>
+            <input id="feedback-notes" type="text" placeholder="Optional details..." aria-label="Optional details">
+            <button id="feedback-submit" type="button">Submit Feedback</button>
           </div>
-          <div id="feedback-status" role="status" aria-live="polite" style="margin-top:6px;font-size:0.85rem;color:#10392f;"></div>
+          <div id="feedback-status" role="status" aria-live="polite"></div>
         </section>
       </section>
     </div>
