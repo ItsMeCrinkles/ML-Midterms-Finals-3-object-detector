@@ -2,8 +2,8 @@
 
 const Detector = (() => {
   function prepare(photo, size) {
-    const w = photo.naturalWidth;
-    const h = photo.naturalHeight;
+    const w = photo.naturalWidth || photo.videoWidth || photo.width;
+    const h = photo.naturalHeight || photo.videoHeight || photo.height;
     const scale = Math.min(size / w, size / h);
     const dw = Math.max(1, Math.round(w * scale));
     const dh = Math.max(1, Math.round(h * scale));
