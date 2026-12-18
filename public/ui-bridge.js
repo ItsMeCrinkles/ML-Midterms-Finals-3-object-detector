@@ -1,7 +1,18 @@
 // public/ui-bridge.js
 import { apiClient } from './apiClient.js';
 
+const GUEST_KEY = 'cv_guest_session_v1';
+const GUEST_HISTORY_KEY = 'cv_guest_detections_v1';
+const GUEST_FEEDBACK_KEY = 'cv_guest_feedback_v1';
+
+const DEFAULT_MODELS = [
+  { id: 'phone', title: 'Phone Detector', classes: ['phone'], inputSize: '320x320 ONNX' },
+  { id: 'mouse', title: 'Mouse Detector', classes: ['mouse'], inputSize: '320x320 ONNX' },
+  { id: 'charger', title: 'Charger Detector', classes: ['charger'], inputSize: '320x320 ONNX' }
+];
+
 let currentUser = null;
+let currentSessionMode = 'signed_out'; // 'signed_out' | 'guest' | 'authenticated'
 
 function injectStyles() {
   if (document.getElementById('cv-auth-gate-styles')) return;
@@ -58,10 +69,6 @@ function injectStyles() {
       padding: 7px 12px;
       border-radius: 6px;
       cursor: pointer;
-      transition: background 0.15s ease, transform 0.1s ease;
-    }
-    .cv-pill:hover:not(:disabled) {
-      background: #ffffff;
     }
     .cv-pill.is-active {
       background: #cfe8dc;
@@ -77,7 +84,6 @@ function injectStyles() {
       transform: scale(1.01);
       pointer-events: none;
       user-select: none;
-      transition: filter 0.2s ease, transform 0.2s ease;
     }
     #cv-auth-gate {
       position: fixed;
@@ -90,7 +96,7 @@ function injectStyles() {
       backdrop-filter: blur(6px);
     }
     .cv-auth-card {
-      width: min(100%, 400px);
+      width: min(100%, 420px);
       background: #ffffff;
       color: #132c25;
       border: 1px solid #d5ddd8;
@@ -112,16 +118,8 @@ function injectStyles() {
       padding: 4px 10px;
       border-radius: 999px;
     }
-    .cv-auth-card h2 {
-      margin: 0;
-      font-size: 1.35rem;
-      color: #10392f;
-    }
-    .cv-auth-card p {
-      margin: 0;
-      font-size: 0.88rem;
-      color: #52645d;
-    }
+    .cv-auth-card h2 { margin: 0; font-size: 1.35rem; color: #10392f; }
+    .cv-auth-card p { margin: 0; font-size: 0.88rem; color: #52645d; }
     .cv-auth-card input {
       width: 100%;
       box-sizing: border-box;
@@ -143,33 +141,54 @@ function injectStyles() {
       gap: 10px;
       margin-top: 4px;
     }
-    .cv-btn-primary,
-    .cv-btn-secondary {
+    .cv-btn-primary, .cv-btn-secondary, .cv-btn-guest {
       padding: 10px 14px;
       border-radius: 8px;
       font: 600 0.9rem/1.1 system-ui, -apple-system, sans-serif;
       cursor: pointer;
       border: 1px solid #10392f;
     }
-    .cv-btn-primary {
-      background: #10392f;
-      color: #ffffff;
-    }
-    .cv-btn-primary:hover {
-      background: #195244;
-    }
-    .cv-btn-secondary {
-      background: #ffffff;
+    .cv-btn-primary { background: #10392f; color: #ffffff; }
+    .cv-btn-secondary { background: #ffffff; color: #10392f; }
+    .cv-btn-guest { background: #e8f3ed; color: #10392f; }
+    #cv-gate-msg { min-height: 1.2em; font-size: 0.84rem; color: #b91c1c; }
+    .cv-banner {
+      margin: 12px auto 0;
+      max-width: 1100px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: #eef6f1;
+      border: 1px solid #bfd8ca;
       color: #10392f;
+      font-size: 0.88rem;
     }
-    .cv-btn-secondary:hover {
-      background: #eef5f1;
+    .cv-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin: 14px 0 18px;
     }
-    #cv-gate-msg {
-      min-height: 1.2em;
-      font-size: 0.84rem;
-      color: #b91c1c;
+    .cv-kpi-card {
+      background: #ffffff;
+      border: 1px solid #d5ddd8;
+      border-radius: 10px;
+      padding: 14px 16px;
     }
+    .cv-kpi-label { font-size: 0.78rem; color: #52645d; margin-bottom: 4px; }
+    .cv-kpi-value { font-size: 1.45rem; font-weight: 700; color: #10392f; }
+    .cv-model-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+    }
+    .cv-model-card {
+      background: #ffffff;
+      border: 1px solid #d5ddd8;
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .cv-model-card h3 { margin: 0 0 6px; color: #10392f; font-size: 1.05rem; }
+    .cv-model-meta { font-size: 0.85rem; color: #3d524a; line-height: 1.45; }
     .cv-hist-controls {
       display: flex;
       flex-wrap: wrap;
@@ -177,26 +196,13 @@ function injectStyles() {
       align-items: center;
       margin-bottom: 12px;
     }
-    .cv-hist-controls input[type="search"],
-    .cv-hist-controls select,
-    .cv-hist-controls input[type="date"] {
+    .cv-hist-controls input, .cv-hist-controls select {
       padding: 7px 10px;
       border: 1px solid #c9d4ce;
       border-radius: 6px;
       background: #ffffff;
       color: #132c25;
-      font: 500 0.85rem/1.2 system-ui, -apple-system, sans-serif;
-    }
-    @media (max-width: 920px) {
-      #app-shell-bar {
-        grid-template-columns: 1fr auto;
-      }
-      .cv-tabs {
-        grid-column: 1 / -1;
-        order: 3;
-        justify-content: flex-start;
-        overflow-x: auto;
-      }
+      font-size: 0.85rem;
     }
   `;
   document.head.appendChild(style);
@@ -211,8 +217,7 @@ function escapeHtml(value) {
 }
 
 function csvCell(value) {
-  const text = String(value ?? '').replace(/"/g, '""');
-  return `"${text}"`;
+  return `"${String(value ?? '').replace(/"/g, '""')}"`;
 }
 
 function triggerDownload(filename, content, mimeType) {
@@ -225,6 +230,40 @@ function triggerDownload(filename, content, mimeType) {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function readGuestSession() {
+  try {
+    const raw = sessionStorage.getItem(GUEST_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeGuestSession() {
+  const session = { id: 'guest', email: 'Guest', role: 'guest' };
+  sessionStorage.setItem(GUEST_KEY, JSON.stringify(session));
+  return session;
+}
+
+function clearGuestSession() {
+  sessionStorage.removeItem(GUEST_KEY);
+}
+
+function readGuestList(key) {
+  try {
+    const raw = sessionStorage.getItem(key);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function appendGuestList(key, entry) {
+  const next = [entry, ...readGuestList(key)].slice(0, 200);
+  sessionStorage.setItem(key, JSON.stringify(next));
+  return next;
 }
 
 function getDetectionCount(item) {
@@ -251,35 +290,25 @@ function filterHistoryItems(items, filters) {
 
     if (model !== 'all' && itemModel !== model) return false;
     if (onlyNoObject && !isNoObject) return false;
-
     if (fromDate || toDate) {
       const created = item?.created_at ? new Date(item.created_at) : null;
       if (!created || Number.isNaN(created.getTime())) return false;
       if (fromDate && created < fromDate) return false;
       if (toDate && created > toDate) return false;
     }
-
     if (query) {
-      const haystack = `${itemModel} ${labels} ${source} ${item?.mode || ''} ${item?.id || ''}`.toLowerCase();
-      if (!haystack.includes(query)) return false;
+      const hay = `${itemModel} ${labels} ${source} ${item?.mode || ''} ${item?.id || ''}`.toLowerCase();
+      if (!hay.includes(query)) return false;
     }
-
     return true;
   });
 }
 
 function detectionsToCsv(items) {
   const headers = [
-    'id',
-    'created_at',
-    'model_name',
-    'source_name',
-    'mode',
-    'confidence_threshold',
-    'object_count',
-    'no_object_detected',
-    'inference_ms',
-    'summary_labels'
+    'id', 'created_at', 'model_name', 'source_name', 'mode',
+    'confidence_threshold', 'object_count', 'no_object_detected',
+    'inference_ms', 'summary_labels'
   ];
   const lines = [headers.join(',')];
   for (const item of items) {
@@ -307,7 +336,6 @@ function buildReportHtml(items, feedback, filters) {
     ? Math.round(items.reduce((sum, item) => sum + Number(item.inference_ms || 0), 0) / totalRuns)
     : 0;
   const noObjRate = totalRuns ? ((noObjRuns / totalRuns) * 100).toFixed(1) : '0.0';
-
   const rows = items.map((item) => `
     <tr>
       <td>${escapeHtml(item.created_at || '')}</td>
@@ -320,47 +348,20 @@ function buildReportHtml(items, feedback, filters) {
   `).join('');
 
   return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <title>Detection Summary Report</title>
-  <style>
-    body { font-family: system-ui, sans-serif; margin: 28px; color: #132c25; }
-    h1 { color: #10392f; margin-bottom: 4px; }
-    .meta { color: #52645d; font-size: 13px; margin-bottom: 18px; }
-    .kpis { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
-    .kpi { border: 1px solid #d5ddd8; border-radius: 8px; padding: 10px 14px; min-width: 130px; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { border: 1px solid #d5ddd8; padding: 7px 9px; text-align: left; }
-    th { background: #10392f; color: #fff; }
-    @media print { .no-print { display: none; } }
-  </style>
-</head>
-<body>
-  <div class="no-print" style="margin-bottom:14px;">
-    <button onclick="window.print()">Print / Save as PDF</button>
-  </div>
+<html lang="en"><head><meta charset="utf-8"><title>Detection Summary Report</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 28px; color: #132c25; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { border: 1px solid #d5ddd8; padding: 7px 9px; text-align: left; }
+  th { background: #10392f; color: #fff; }
+  @media print { .no-print { display: none; } }
+</style></head><body>
+  <div class="no-print" style="margin-bottom:14px;"><button onclick="window.print()">Print / Save as PDF</button></div>
   <h1>Object Detection Summary Report</h1>
-  <div class="meta">
-    Generated: ${escapeHtml(new Date().toISOString())} |
-    User: ${escapeHtml(currentUser?.email || 'authenticated')} |
-    Filters: query="${escapeHtml(filters.query || '')}", model="${escapeHtml(filters.model || 'all')}", no-object-only=${Boolean(filters.onlyNoObject)}
-  </div>
-  <div class="kpis">
-    <div class="kpi"><strong>Runs</strong><div>${totalRuns}</div></div>
-    <div class="kpi"><strong>Objects</strong><div>${totalObjects}</div></div>
-    <div class="kpi"><strong>Avg Latency</strong><div>${avgMs} ms</div></div>
-    <div class="kpi"><strong>No-Object Rate</strong><div>${noObjRate}%</div></div>
-    <div class="kpi"><strong>Feedback</strong><div>${(feedback || []).length}</div></div>
-  </div>
-  <table>
-    <thead>
-      <tr><th>Timestamp</th><th>Model</th><th>Source</th><th>Count</th><th>Labels</th><th>Latency</th></tr>
-    </thead>
-    <tbody>${rows || '<tr><td colspan="6">No matching records.</td></tr>'}</tbody>
-  </table>
-</body>
-</html>`;
+  <p>Role: ${escapeHtml(currentSessionMode)} | Runs: ${totalRuns} | Objects: ${totalObjects} | Avg Latency: ${avgMs} ms | No-Object Rate: ${noObjRate}% | Feedback: ${(feedback || []).length}</p>
+  <p>Filters: query="${escapeHtml(filters.query || '')}", model="${escapeHtml(filters.model || 'all')}", no-object-only=${Boolean(filters.onlyNoObject)}</p>
+  <table><thead><tr><th>Timestamp</th><th>Model</th><th>Source</th><th>Count</th><th>Labels</th><th>Latency</th></tr></thead><tbody>${rows || '<tr><td colspan="6">No matching records.</td></tr>'}</tbody></table>
+</body></html>`;
 }
 
 function ensureShell() {
@@ -370,13 +371,10 @@ function ensureShell() {
   const bar = document.createElement('div');
   bar.id = 'app-shell-bar';
   bar.innerHTML = `
-    <div class="cv-bar-left">
-      <span aria-hidden="true">▣</span>
-      <span>CV Lab</span>
-    </div>
+    <div class="cv-bar-left"><span aria-hidden="true">▣</span><span>ML Object Detector</span></div>
     <div class="cv-tabs" id="cv-nav-tabs" hidden>
-      <button type="button" class="cv-pill is-active" data-tab="detector">Detector</button>
       <button type="button" class="cv-pill" data-tab="dashboard">Dashboard</button>
+      <button type="button" class="cv-pill is-active" data-tab="detector">Detector</button>
       <button type="button" class="cv-pill" data-tab="history">History</button>
       <button type="button" class="cv-pill" data-tab="analytics">Analytics</button>
       <button type="button" class="cv-pill" data-tab="models">Models</button>
@@ -387,6 +385,12 @@ function ensureShell() {
       <button id="ui-signout" class="cv-pill" type="button" hidden>Sign Out</button>
     </div>
   `;
+
+  const banner = document.createElement('div');
+  banner.id = 'cv-guest-banner';
+  banner.className = 'cv-banner';
+  banner.hidden = true;
+  banner.textContent = 'Guest mode active: phone, mouse, and charger detections run locally in this tab. Sign in to sync with Supabase.';
 
   const panel = document.createElement('main');
   panel.id = 'ui-view-panel';
@@ -403,36 +407,30 @@ function ensureShell() {
     <div class="cv-auth-card" role="dialog" aria-modal="true" aria-labelledby="cv-gate-title">
       <span class="cv-auth-tag">Computer vision lab</span>
       <h2 id="cv-gate-title">Sign in required</h2>
-      <p>Log in with your account to unlock the detector, tabs, history, and analytics.</p>
+      <p>Log in with your account or continue as a guest to test the phone, mouse, and charger detectors.</p>
       <input id="ui-email" type="email" autocomplete="email" placeholder="Email" />
       <input id="ui-password" type="password" autocomplete="current-password" placeholder="Password" />
       <div class="cv-auth-actions">
         <button id="ui-signin" class="cv-btn-primary" type="button">Sign In</button>
         <button id="ui-signup" class="cv-btn-secondary" type="button">Sign Up</button>
       </div>
+      <button id="ui-guest" class="cv-btn-guest" type="button">Continue as Guest</button>
       <div id="cv-gate-msg" role="status" aria-live="polite"></div>
     </div>
   `;
 
   document.body.prepend(bar);
-
-  const existingChildren = Array.from(document.body.children).filter(
-    (el) => el !== bar && el !== gate
-  );
-  for (const el of existingChildren) {
-    workspaceWrap.appendChild(el);
-  }
+  const existingChildren = Array.from(document.body.children).filter((el) => el !== bar && el !== gate);
+  workspaceWrap.appendChild(banner);
+  for (const el of existingChildren) workspaceWrap.appendChild(el);
   workspaceWrap.appendChild(panel);
-
   bar.insertAdjacentElement('afterend', workspaceWrap);
   workspaceWrap.insertAdjacentElement('afterend', gate);
 }
 
 function setActiveTab(tab) {
-  if (!currentUser) return;
-
-  const navButtons = document.querySelectorAll('#cv-nav-tabs [data-tab]');
-  navButtons.forEach((btn) => {
+  if (currentSessionMode === 'signed_out') return;
+  document.querySelectorAll('#cv-nav-tabs [data-tab]').forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.tab === tab);
   });
 
@@ -450,70 +448,114 @@ function setActiveTab(tab) {
   });
 }
 
-function applyAuthGate(user) {
-  const signedIn = Boolean(user);
+function applyAuthGate() {
+  const isAuth = currentSessionMode === 'authenticated' && Boolean(currentUser);
+  const isGuest = currentSessionMode === 'guest';
+  const unlocked = isAuth || isGuest;
+
   const tabs = document.getElementById('cv-nav-tabs');
   const sessionControls = document.getElementById('cv-session-controls');
   const gate = document.getElementById('cv-auth-gate');
   const workspaceWrap = document.getElementById('cv-workspace-wrap');
   const statusEl = document.getElementById('ui-auth-status');
   const signOutBtn = document.getElementById('ui-signout');
-  const gateMsg = document.getElementById('cv-gate-msg');
+  const guestBanner = document.getElementById('cv-guest-banner');
+  const usersTab = document.querySelector('#cv-nav-tabs [data-tab="users"]');
 
-  if (tabs) tabs.hidden = !signedIn;
-  if (sessionControls) sessionControls.hidden = !signedIn;
-  if (gate) gate.hidden = signedIn;
-  if (workspaceWrap) workspaceWrap.classList.toggle('is-auth-locked', !signedIn);
+  if (tabs) tabs.hidden = !unlocked;
+  if (sessionControls) sessionControls.hidden = !unlocked;
+  if (gate) gate.hidden = unlocked;
+  if (workspaceWrap) workspaceWrap.classList.toggle('is-auth-locked', !unlocked);
+  if (guestBanner) guestBanner.hidden = !isGuest;
+  if (usersTab) usersTab.hidden = !isAuth;
 
   if (statusEl) {
-    statusEl.textContent = signedIn ? `Signed in: ${user.email}` : 'Signed out';
+    statusEl.textContent = isAuth
+      ? `Signed in: ${currentUser.email}`
+      : isGuest
+        ? 'Role: Guest'
+        : 'Signed out';
   }
-  if (signOutBtn) signOutBtn.hidden = !signedIn;
-  if (gateMsg && signedIn) gateMsg.textContent = '';
+  if (signOutBtn) signOutBtn.hidden = !unlocked;
 
-  document.querySelectorAll('#cv-nav-tabs .cv-pill').forEach((btn) => {
-    btn.disabled = !signedIn;
-  });
-  for (const id of [
-    'detector',
-    'photo',
-    'batch-photos',
-    'run-batch',
-    'confidence',
-    'detect',
-    'camera-toggle',
-    'camera-persist'
-  ]) {
+  document.querySelectorAll('#cv-nav-tabs .cv-pill').forEach((btn) => { btn.disabled = !unlocked; });
+  for (const id of ['detector', 'photo', 'batch-photos', 'run-batch', 'confidence', 'detect', 'camera-toggle', 'camera-persist']) {
     const el = document.getElementById(id);
-    if (el) el.disabled = !signedIn;
+    if (el) el.disabled = !unlocked;
   }
-  document.querySelectorAll('#samples button').forEach((btn) => {
-    btn.disabled = !signedIn;
-  });
+  document.querySelectorAll('#samples button').forEach((btn) => { btn.disabled = !unlocked; });
 
-  if (signedIn) {
+  if (unlocked) {
     setActiveTab('detector');
   } else {
     window.AppCamera?.stop?.();
     const detectorMain = document.querySelector('#cv-workspace-wrap > main:not(#ui-view-panel)');
     const panel = document.getElementById('ui-view-panel');
     if (detectorMain) detectorMain.hidden = false;
-    if (panel) {
-      panel.hidden = true;
-      panel.innerHTML = '';
-    }
+    if (panel) { panel.hidden = true; panel.innerHTML = ''; }
+  }
+}
+
+async function fetchModelsSafe() {
+  try {
+    const res = await fetch('/api/models');
+    if (!res.ok) return DEFAULT_MODELS;
+    const data = await res.json();
+    const list = Array.isArray(data) ? data : (data.models || []);
+    return list.length ? list : DEFAULT_MODELS;
+  } catch {
+    return DEFAULT_MODELS;
   }
 }
 
 async function renderTab(tab) {
   const panel = document.getElementById('ui-view-panel');
-  if (tab === 'dashboard' || tab === 'analytics') {
+  const isAuth = currentSessionMode === 'authenticated' && Boolean(currentUser);
+
+  if (tab === 'dashboard') {
+    const [modelsList, detections, feedback] = await Promise.all([
+      fetchModelsSafe(),
+      isAuth ? apiClient.listDetections({ limit: 200 }).catch(() => []) : Promise.resolve(readGuestList(GUEST_HISTORY_KEY)),
+      isAuth ? apiClient.listFeedback().catch(() => []) : Promise.resolve(readGuestList(GUEST_FEEDBACK_KEY))
+    ]);
+
+    const cards = modelsList.map((m) => {
+      const classes = Array.isArray(m.classes) ? [...new Set(m.classes)] : [m.id];
+      return `
+        <article class="cv-model-card">
+          <h3>${escapeHtml(m.title || m.id)}</h3>
+          <div class="cv-model-meta">
+            <div><strong>Classes:</strong> ${escapeHtml(classes.join(', ') || m.id)}</div>
+            <div><strong>Input:</strong> ${escapeHtml(m.inputSize || '320x320 ONNX')}</div>
+          </div>
+        </article>
+      `;
+    }).join('');
+
+    panel.innerHTML = `
+      <h2>System Dashboard</h2>
+      <p style="color:#52645d;">Three-model object detection platform (phone, mouse, charger) powered by ONNX Runtime Web, Vercel, and Supabase.</p>
+      <div class="cv-kpi-grid">
+        <div class="cv-kpi-card"><div class="cv-kpi-label">Active Models</div><div class="cv-kpi-value">${modelsList.length}</div></div>
+        <div class="cv-kpi-card"><div class="cv-kpi-label">Total Saved Detections</div><div class="cv-kpi-value">${detections.length}</div></div>
+        <div class="cv-kpi-card"><div class="cv-kpi-label">Feedback Reports</div><div class="cv-kpi-value">${feedback.length}</div></div>
+        <div class="cv-kpi-card"><div class="cv-kpi-label">Signed-in Role</div><div class="cv-kpi-value">${isAuth ? 'User' : 'Guest'}</div></div>
+      </div>
+      <div class="cv-model-grid">${cards}</div>
+    `;
+  } else if (tab === 'analytics') {
+    if (!isAuth) {
+      const localItems = readGuestList(GUEST_HISTORY_KEY);
+      const totalObjects = localItems.reduce((s, i) => s + getDetectionCount(i), 0);
+      panel.innerHTML = `<h2>Detection Analytics (Guest Local)</h2><p>Runs: <b>${localItems.length}</b> | Objects: <b>${totalObjects}</b></p>`;
+      return;
+    }
     const stats = await apiClient.getAnalytics();
     const rows = (stats.by_model || [])
       .map((m) => `<tr><td>${escapeHtml(m.model_name)}</td><td>${m.runs}</td><td>${m.objects}</td><td>${m.avg_inference_ms} ms</td></tr>`)
       .join('');
     panel.innerHTML = `
-      <h2>${tab === 'dashboard' ? 'Dashboard' : 'Detection Analytics'}</h2>
+      <h2>Detection Analytics</h2>
       <p>Runs: <b>${stats.total_runs}</b> | Objects: <b>${stats.total_objects}</b> | Avg Latency: <b>${stats.avg_inference_ms} ms</b> | No-Object Rate: <b>${stats.no_object_rate}%</b></p>
       <table border="1" cellpadding="6" cellspacing="0">
         <thead><tr><th>Model</th><th>Runs</th><th>Objects</th><th>Avg Latency</th></tr></thead>
@@ -521,14 +563,14 @@ async function renderTab(tab) {
       </table>
     `;
   } else if (tab === 'history') {
-    const items = await apiClient.listDetections({ limit: 200 });
-    const fb = await apiClient.listFeedback();
+    const items = isAuth ? await apiClient.listDetections({ limit: 200 }) : readGuestList(GUEST_HISTORY_KEY);
+    const fb = isAuth ? await apiClient.listFeedback() : readGuestList(GUEST_FEEDBACK_KEY);
     const models = [...new Set((items || []).map((i) => i.model_name).filter(Boolean))];
     const state = { query: '', model: 'all', onlyNoObject: false, fromDate: '', toDate: '' };
 
     panel.innerHTML = `
       <h2>Detection History</h2>
-      <div class="cv-hist-controls" id="history-controls">
+      <div class="cv-hist-controls">
         <input id="hist-search" type="search" placeholder="Search label, model, source..." />
         <select id="hist-model">
           <option value="all">All models</option>
@@ -560,57 +602,42 @@ async function renderTab(tab) {
     document.getElementById('hist-from').addEventListener('change', (e) => { state.fromDate = e.target.value; redraw(); });
     document.getElementById('hist-to').addEventListener('change', (e) => { state.toDate = e.target.value; redraw(); });
     document.getElementById('hist-no-obj').addEventListener('change', (e) => { state.onlyNoObject = e.target.checked; redraw(); });
-
-    document.getElementById('hist-export-json').addEventListener('click', () => {
-      const filtered = redraw();
-      triggerDownload(`detections-${Date.now()}.json`, JSON.stringify(filtered, null, 2), 'application/json');
-    });
-
-    document.getElementById('hist-export-csv').addEventListener('click', () => {
-      const filtered = redraw();
-      triggerDownload(`detections-${Date.now()}.csv`, detectionsToCsv(filtered), 'text/csv;charset=utf-8');
-    });
-
+    document.getElementById('hist-export-json').addEventListener('click', () => triggerDownload(`detections-${Date.now()}.json`, JSON.stringify(redraw(), null, 2), 'application/json'));
+    document.getElementById('hist-export-csv').addEventListener('click', () => triggerDownload(`detections-${Date.now()}.csv`, detectionsToCsv(redraw()), 'text/csv;charset=utf-8'));
     document.getElementById('hist-report').addEventListener('click', () => {
-      const filtered = redraw();
-      const reportWindow = window.open('', '_blank');
-      if (reportWindow) {
-        reportWindow.document.open();
-        reportWindow.document.write(buildReportHtml(filtered, fb, state));
-        reportWindow.document.close();
-      }
+      const w = window.open('', '_blank');
+      if (w) { w.document.open(); w.document.write(buildReportHtml(redraw(), fb, state)); w.document.close(); }
     });
-
     redraw();
   } else if (tab === 'models') {
-    const res = await fetch('/api/models');
-    const data = await res.json();
-    panel.innerHTML = `
-      <h2>Model Information</h2>
-      <pre style="background:#f4f4f5;padding:12px;overflow:auto;">${escapeHtml(JSON.stringify(data, null, 2))}</pre>
-    `;
+    const data = await fetchModelsSafe();
+    panel.innerHTML = `<h2>Model Information</h2><pre style="background:#f4f4f5;padding:12px;overflow:auto;">${escapeHtml(JSON.stringify(data, null, 2))}</pre>`;
   } else if (tab === 'users') {
-    if (!currentUser) {
-      panel.innerHTML = '<h2>User Management</h2><p>Sign in first to load user profiles.</p>';
-      return;
-    }
+    if (!isAuth) { panel.innerHTML = '<h2>User Management</h2><p>Sign in with a full account to view users.</p>'; return; }
     const users = await apiClient.listUsers();
-    panel.innerHTML = `
-      <h2>User Management</h2>
-      <pre style="background:#f4f4f5;padding:12px;overflow:auto;">${escapeHtml(JSON.stringify(users, null, 2))}</pre>
-    `;
+    panel.innerHTML = `<h2>User Management</h2><pre style="background:#f4f4f5;padding:12px;overflow:auto;">${escapeHtml(JSON.stringify(users, null, 2))}</pre>`;
   }
 }
 
 async function initAuth() {
   const supabase = await apiClient.supabase();
-  const signOutBtn = document.getElementById('ui-signout');
   const gateMsg = document.getElementById('cv-gate-msg');
 
   const sync = async () => {
     const { data } = await supabase.auth.getSession();
-    currentUser = data?.session?.user || null;
-    applyAuthGate(currentUser);
+    const user = data?.session?.user || null;
+    if (user) {
+      clearGuestSession();
+      currentUser = user;
+      currentSessionMode = 'authenticated';
+    } else if (readGuestSession()) {
+      currentUser = null;
+      currentSessionMode = 'guest';
+    } else {
+      currentUser = null;
+      currentSessionMode = 'signed_out';
+    }
+    applyAuthGate();
   };
 
   document.getElementById('ui-signin').onclick = async () => {
@@ -627,14 +654,18 @@ async function initAuth() {
     const password = document.getElementById('ui-password').value;
     if (gateMsg) gateMsg.textContent = '';
     const { error } = await supabase.auth.signUp({ email, password });
-    if (gateMsg) {
-      gateMsg.textContent = error ? error.message : 'Sign-up sent. Check your email to confirm.';
-    }
+    if (gateMsg) gateMsg.textContent = error ? error.message : 'Sign-up sent. Check your email to confirm.';
   };
 
-  signOutBtn.onclick = async () => {
+  document.getElementById('ui-guest').onclick = async () => {
+    writeGuestSession();
+    await sync();
+  };
+
+  document.getElementById('ui-signout').onclick = async () => {
     window.AppCamera?.stop?.();
-    await supabase.auth.signOut();
+    clearGuestSession();
+    if (currentSessionMode === 'authenticated') await supabase.auth.signOut();
     await sync();
   };
 
@@ -643,7 +674,7 @@ async function initAuth() {
 }
 
 ensureShell();
-applyAuthGate(null);
+applyAuthGate();
 
 document.querySelectorAll('#cv-nav-tabs [data-tab]').forEach((btn) => {
   btn.addEventListener('click', () => setActiveTab(btn.dataset.tab));
@@ -656,13 +687,26 @@ initAuth().catch((err) => {
 
 window.AppPersistence = {
   isAuthenticated() {
-    return Boolean(currentUser);
+    return currentSessionMode === 'authenticated' || currentSessionMode === 'guest';
+  },
+  isGuest() {
+    return currentSessionMode === 'guest';
   },
   async saveRun(run) {
+    const entry = { ...run, id: `local-${Date.now()}`, created_at: new Date().toISOString() };
+    if (currentSessionMode === 'guest') {
+      appendGuestList(GUEST_HISTORY_KEY, entry);
+      return entry;
+    }
     if (!currentUser) return null;
     return apiClient.saveDetection({ ...run, user_id: currentUser.id });
   },
   async sendFeedback(fb) {
+    const entry = { ...fb, id: `fb-${Date.now()}`, created_at: new Date().toISOString() };
+    if (currentSessionMode === 'guest') {
+      appendGuestList(GUEST_FEEDBACK_KEY, entry);
+      return entry;
+    }
     if (!currentUser) return null;
     return apiClient.submitFeedback({ ...fb, user_id: currentUser.id });
   }
