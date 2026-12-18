@@ -2,7 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const controls = $("detector"), picker = $("photo"), preview = $("result");
-let models = [], photo = null, busy = false, imageTicket = 0;
+let models = [], photo = null, busy = false, imageTicket = 0, currentImageName = "";
 
 function lock() {
   controls.disabled = busy || !models.length;
@@ -58,6 +58,7 @@ async function loadPhoto(url, description, isObjectURL = false) {
     const next = new Image(); next.src = url; await next.decode();
     if (ticket !== imageTicket) return;
     photo = next; preview.hidden = false; $("empty").hidden = true;
+    currentImageName = description || "";
     $("file-name").textContent = description; display([]);
     $("status").textContent = "Photo ready. Select Detect objects.";
   } catch {
@@ -78,18 +79,43 @@ controls.addEventListener("change", resetResults);
 $("confidence").addEventListener("input", () => {
   $("threshold").textContent = $("confidence").value + "%"; resetResults();
 });
+async function persistDetectionRun({ modelName, threshold, inferenceMs, detections, imageName = "" }) {
+  if (!window.AppPersistence?.saveRun) return;
+  try {
+    await window.AppPersistence.saveRun({
+      model_name: modelName || "all",
+      confidence_threshold: Number(threshold ?? 0.25),
+      inference_ms: Math.round(inferenceMs ?? 0),
+      objects_count: Array.isArray(detections) ? detections.length : 0,
+      detections: Array.isArray(detections) ? detections : [],
+      image_name: imageName
+    });
+  } catch (err) {
+    console.warn("Failed to persist detection:", err);
+  }
+}
 $("detect").addEventListener("click", async () => {
   if (busy || !photo) return;
   busy = true; lock(); display([]);
   const selection = controls.value === "*" ? models : models.filter(m => m.id === controls.value);
+  const threshold = Number($("confidence").value) / 100;
+  const startedAt = performance.now();
   try {
     const boxes = [];
     for (const model of selection) {
       $("status").textContent = "Running " + model.title + "…";
-      boxes.push(...await Detector.run(photo, model, Number($("confidence").value) / 100));
+      boxes.push(...await Detector.run(photo, model, threshold));
     }
+    const inferenceMs = performance.now() - startedAt;
     boxes.sort((a, b) => b.score - a.score); display(boxes);
     $("status").textContent = boxes.length ? "Detection complete." : "No objects met this threshold.";
+    await persistDetectionRun({
+      modelName: controls.value === "*" ? "all" : controls.value,
+      threshold,
+      inferenceMs,
+      detections: boxes,
+      imageName: currentImageName
+    });
   } catch (e) {
     $("status").textContent = "Detection failed. Check the model file and runtime in Network. " + e.message;
   } finally { busy = false; lock(); }
