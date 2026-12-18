@@ -170,6 +170,23 @@ function injectStyles() {
       font-size: 0.84rem;
       color: #b91c1c;
     }
+    .cv-hist-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .cv-hist-controls input[type="search"],
+    .cv-hist-controls select,
+    .cv-hist-controls input[type="date"] {
+      padding: 7px 10px;
+      border: 1px solid #c9d4ce;
+      border-radius: 6px;
+      background: #ffffff;
+      color: #132c25;
+      font: 500 0.85rem/1.2 system-ui, -apple-system, sans-serif;
+    }
     @media (max-width: 920px) {
       #app-shell-bar {
         grid-template-columns: 1fr auto;
@@ -183,6 +200,167 @@ function injectStyles() {
     }
   `;
   document.head.appendChild(style);
+}
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function csvCell(value) {
+  const text = String(value ?? '').replace(/"/g, '""');
+  return `"${text}"`;
+}
+
+function triggerDownload(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function getDetectionCount(item) {
+  if (typeof item?.object_count === 'number') return item.object_count;
+  if (typeof item?.objects_count === 'number') return item.objects_count;
+  if (Array.isArray(item?.detections_json)) return item.detections_json.length;
+  if (Array.isArray(item?.detections)) return item.detections.length;
+  return 0;
+}
+
+function filterHistoryItems(items, filters) {
+  const query = (filters.query || '').trim().toLowerCase();
+  const model = filters.model || 'all';
+  const onlyNoObject = Boolean(filters.onlyNoObject);
+  const fromDate = filters.fromDate ? new Date(`${filters.fromDate}T00:00:00`) : null;
+  const toDate = filters.toDate ? new Date(`${filters.toDate}T23:59:59.999`) : null;
+
+  return (items || []).filter((item) => {
+    const itemModel = String(item?.model_name || 'all');
+    const labels = String(item?.summary_labels || '');
+    const source = String(item?.source_name || item?.image_name || '');
+    const count = getDetectionCount(item);
+    const isNoObject = Boolean(item?.no_object_detected) || count === 0;
+
+    if (model !== 'all' && itemModel !== model) return false;
+    if (onlyNoObject && !isNoObject) return false;
+
+    if (fromDate || toDate) {
+      const created = item?.created_at ? new Date(item.created_at) : null;
+      if (!created || Number.isNaN(created.getTime())) return false;
+      if (fromDate && created < fromDate) return false;
+      if (toDate && created > toDate) return false;
+    }
+
+    if (query) {
+      const haystack = `${itemModel} ${labels} ${source} ${item?.mode || ''} ${item?.id || ''}`.toLowerCase();
+      if (!haystack.includes(query)) return false;
+    }
+
+    return true;
+  });
+}
+
+function detectionsToCsv(items) {
+  const headers = [
+    'id',
+    'created_at',
+    'model_name',
+    'source_name',
+    'mode',
+    'confidence_threshold',
+    'object_count',
+    'no_object_detected',
+    'inference_ms',
+    'summary_labels'
+  ];
+  const lines = [headers.join(',')];
+  for (const item of items) {
+    lines.push([
+      csvCell(item.id),
+      csvCell(item.created_at),
+      csvCell(item.model_name),
+      csvCell(item.source_name || item.image_name || ''),
+      csvCell(item.mode || 'single'),
+      csvCell(item.confidence_threshold ?? ''),
+      csvCell(getDetectionCount(item)),
+      csvCell(Boolean(item.no_object_detected)),
+      csvCell(item.inference_ms ?? 0),
+      csvCell(item.summary_labels || '')
+    ].join(','));
+  }
+  return lines.join('\n');
+}
+
+function buildReportHtml(items, feedback, filters) {
+  const totalRuns = items.length;
+  const totalObjects = items.reduce((sum, item) => sum + getDetectionCount(item), 0);
+  const noObjRuns = items.filter((item) => Boolean(item.no_object_detected) || getDetectionCount(item) === 0).length;
+  const avgMs = totalRuns
+    ? Math.round(items.reduce((sum, item) => sum + Number(item.inference_ms || 0), 0) / totalRuns)
+    : 0;
+  const noObjRate = totalRuns ? ((noObjRuns / totalRuns) * 100).toFixed(1) : '0.0';
+
+  const rows = items.map((item) => `
+    <tr>
+      <td>${escapeHtml(item.created_at || '')}</td>
+      <td>${escapeHtml(item.model_name || 'all')}</td>
+      <td>${escapeHtml(item.source_name || item.image_name || 'upload')}</td>
+      <td>${getDetectionCount(item)}</td>
+      <td>${escapeHtml(item.summary_labels || 'None')}</td>
+      <td>${Number(item.inference_ms || 0)} ms</td>
+    </tr>
+  `).join('');
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Detection Summary Report</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 28px; color: #132c25; }
+    h1 { color: #10392f; margin-bottom: 4px; }
+    .meta { color: #52645d; font-size: 13px; margin-bottom: 18px; }
+    .kpis { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+    .kpi { border: 1px solid #d5ddd8; border-radius: 8px; padding: 10px 14px; min-width: 130px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border: 1px solid #d5ddd8; padding: 7px 9px; text-align: left; }
+    th { background: #10392f; color: #fff; }
+    @media print { .no-print { display: none; } }
+  </style>
+</head>
+<body>
+  <div class="no-print" style="margin-bottom:14px;">
+    <button onclick="window.print()">Print / Save as PDF</button>
+  </div>
+  <h1>Object Detection Summary Report</h1>
+  <div class="meta">
+    Generated: ${escapeHtml(new Date().toISOString())} |
+    User: ${escapeHtml(currentUser?.email || 'authenticated')} |
+    Filters: query="${escapeHtml(filters.query || '')}", model="${escapeHtml(filters.model || 'all')}", no-object-only=${Boolean(filters.onlyNoObject)}
+  </div>
+  <div class="kpis">
+    <div class="kpi"><strong>Runs</strong><div>${totalRuns}</div></div>
+    <div class="kpi"><strong>Objects</strong><div>${totalObjects}</div></div>
+    <div class="kpi"><strong>Avg Latency</strong><div>${avgMs} ms</div></div>
+    <div class="kpi"><strong>No-Object Rate</strong><div>${noObjRate}%</div></div>
+    <div class="kpi"><strong>Feedback</strong><div>${(feedback || []).length}</div></div>
+  </div>
+  <table>
+    <thead>
+      <tr><th>Timestamp</th><th>Model</th><th>Source</th><th>Count</th><th>Labels</th><th>Latency</th></tr>
+    </thead>
+    <tbody>${rows || '<tr><td colspan="6">No matching records.</td></tr>'}</tbody>
+  </table>
+</body>
+</html>`;
 }
 
 function ensureShell() {
@@ -268,7 +446,7 @@ function setActiveTab(tab) {
   if (detectorMain) detectorMain.hidden = true;
   panel.hidden = false;
   renderTab(tab).catch((err) => {
-    panel.innerHTML = `<p style="color:#b91c1c;">Error: ${err.message}</p>`;
+    panel.innerHTML = `<p style="color:#b91c1c;">Error: ${escapeHtml(err.message)}</p>`;
   });
 }
 
@@ -322,7 +500,7 @@ async function renderTab(tab) {
   if (tab === 'dashboard' || tab === 'analytics') {
     const stats = await apiClient.getAnalytics();
     const rows = (stats.by_model || [])
-      .map((m) => `<tr><td>${m.model_name}</td><td>${m.runs}</td><td>${m.objects}</td><td>${m.avg_inference_ms} ms</td></tr>`)
+      .map((m) => `<tr><td>${escapeHtml(m.model_name)}</td><td>${m.runs}</td><td>${m.objects}</td><td>${m.avg_inference_ms} ms</td></tr>`)
       .join('');
     panel.innerHTML = `
       <h2>${tab === 'dashboard' ? 'Dashboard' : 'Detection Analytics'}</h2>
@@ -333,19 +511,73 @@ async function renderTab(tab) {
       </table>
     `;
   } else if (tab === 'history') {
-    const items = await apiClient.listDetections({ limit: 50 });
+    const items = await apiClient.listDetections({ limit: 200 });
     const fb = await apiClient.listFeedback();
+    const models = [...new Set((items || []).map((i) => i.model_name).filter(Boolean))];
+    const state = { query: '', model: 'all', onlyNoObject: false, fromDate: '', toDate: '' };
+
     panel.innerHTML = `
       <h2>Detection History</h2>
-      <p>Saved runs: <b>${items.length}</b> | Feedback entries: <b>${fb.length}</b></p>
-      <pre style="background:#f4f4f5;padding:12px;overflow:auto;">${JSON.stringify(items, null, 2)}</pre>
+      <div class="cv-hist-controls" id="history-controls">
+        <input id="hist-search" type="search" placeholder="Search label, model, source..." />
+        <select id="hist-model">
+          <option value="all">All models</option>
+          ${models.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('')}
+        </select>
+        <input id="hist-from" type="date" aria-label="From date" />
+        <input id="hist-to" type="date" aria-label="To date" />
+        <label style="display:flex;gap:4px;align-items:center;font-size:14px;">
+          <input id="hist-no-obj" type="checkbox" /> No-object only
+        </label>
+        <button id="hist-export-json" type="button" class="cv-pill">Download JSON</button>
+        <button id="hist-export-csv" type="button" class="cv-pill">Download CSV</button>
+        <button id="hist-report" type="button" class="cv-pill is-active">Generate Report</button>
+      </div>
+      <p id="hist-summary">Saved runs: <b>${items.length}</b> | Feedback entries: <b>${fb.length}</b></p>
+      <pre id="hist-json" style="background:#f4f4f5;padding:12px;overflow:auto;max-height:420px;"></pre>
     `;
+
+    const redraw = () => {
+      const filtered = filterHistoryItems(items, state);
+      document.getElementById('hist-summary').innerHTML =
+        `Showing <b>${filtered.length}</b> of <b>${items.length}</b> runs | Feedback entries: <b>${fb.length}</b>`;
+      document.getElementById('hist-json').textContent = JSON.stringify(filtered, null, 2);
+      return filtered;
+    };
+
+    document.getElementById('hist-search').addEventListener('input', (e) => { state.query = e.target.value; redraw(); });
+    document.getElementById('hist-model').addEventListener('change', (e) => { state.model = e.target.value; redraw(); });
+    document.getElementById('hist-from').addEventListener('change', (e) => { state.fromDate = e.target.value; redraw(); });
+    document.getElementById('hist-to').addEventListener('change', (e) => { state.toDate = e.target.value; redraw(); });
+    document.getElementById('hist-no-obj').addEventListener('change', (e) => { state.onlyNoObject = e.target.checked; redraw(); });
+
+    document.getElementById('hist-export-json').addEventListener('click', () => {
+      const filtered = redraw();
+      triggerDownload(`detections-${Date.now()}.json`, JSON.stringify(filtered, null, 2), 'application/json');
+    });
+
+    document.getElementById('hist-export-csv').addEventListener('click', () => {
+      const filtered = redraw();
+      triggerDownload(`detections-${Date.now()}.csv`, detectionsToCsv(filtered), 'text/csv;charset=utf-8');
+    });
+
+    document.getElementById('hist-report').addEventListener('click', () => {
+      const filtered = redraw();
+      const reportWindow = window.open('', '_blank');
+      if (reportWindow) {
+        reportWindow.document.open();
+        reportWindow.document.write(buildReportHtml(filtered, fb, state));
+        reportWindow.document.close();
+      }
+    });
+
+    redraw();
   } else if (tab === 'models') {
     const res = await fetch('/api/models');
     const data = await res.json();
     panel.innerHTML = `
       <h2>Model Information</h2>
-      <pre style="background:#f4f4f5;padding:12px;overflow:auto;">${JSON.stringify(data, null, 2)}</pre>
+      <pre style="background:#f4f4f5;padding:12px;overflow:auto;">${escapeHtml(JSON.stringify(data, null, 2))}</pre>
     `;
   } else if (tab === 'users') {
     if (!currentUser) {
@@ -355,7 +587,7 @@ async function renderTab(tab) {
     const users = await apiClient.listUsers();
     panel.innerHTML = `
       <h2>User Management</h2>
-      <pre style="background:#f4f4f5;padding:12px;overflow:auto;">${JSON.stringify(users, null, 2)}</pre>
+      <pre style="background:#f4f4f5;padding:12px;overflow:auto;">${escapeHtml(JSON.stringify(users, null, 2))}</pre>
     `;
   }
 }
