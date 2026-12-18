@@ -26,8 +26,8 @@ export async function getSupabaseBrowserClient() {
   return cachedSupabase;
 }
 
-async function authHeaders() {
-  const headers = { 'Content-Type': 'application/json' };
+async function authHeaders({ includeJson = true } = {}) {
+  const headers = includeJson ? { 'Content-Type': 'application/json' } : {};
   try {
     const supabase = await getSupabaseBrowserClient();
     const { data } = await supabase.auth.getSession();
@@ -45,7 +45,9 @@ export const apiClient = {
 
   async listDetections({ model = 'all', label = 'all', q = '', limit = 50 } = {}) {
     const params = new URLSearchParams({ model, label, q, limit: String(limit) });
-    const res = await fetch(`/api/detections?${params.toString()}`);
+    const res = await fetch(`/api/detections?${params.toString()}`, {
+      headers: await authHeaders({ includeJson: false })
+    });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load detections');
     return data.detections || [];
@@ -64,7 +66,9 @@ export const apiClient = {
 
   async listFeedback(detectionId = '') {
     const qs = detectionId ? `?detection_id=${encodeURIComponent(detectionId)}` : '';
-    const res = await fetch(`/api/feedback${qs}`);
+    const res = await fetch(`/api/feedback${qs}`, {
+      headers: await authHeaders({ includeJson: false })
+    });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load feedback');
     return data.feedback || [];
@@ -82,14 +86,17 @@ export const apiClient = {
   },
 
   async getAnalytics() {
-    const res = await fetch('/api/analytics', { cache: 'no-store' });
+    const res = await fetch('/api/analytics', {
+      cache: 'no-store',
+      headers: await authHeaders({ includeJson: false })
+    });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load analytics');
     return data;
   },
 
   async listUsers() {
-    const res = await fetch('/api/users', { headers: await authHeaders() });
+    const res = await fetch('/api/users', { headers: await authHeaders({ includeJson: false }) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load users');
     return data.users || [];
