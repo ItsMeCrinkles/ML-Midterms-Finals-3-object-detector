@@ -4,80 +4,6 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#10392f"><link rel="icon" href="data:,">
   <title>Photo detector</title><link rel="stylesheet" href="/style.css">
-  <style>
-    .viewer .feedback-box {
-      margin-top: 14px;
-      padding-top: 14px;
-      border-top: 1px solid #e2e7e4;
-    }
-
-    .viewer .feedback-heading {
-      margin: 0 0 10px;
-      font-size: 1rem;
-      font-weight: 700;
-      color: #132c25;
-    }
-
-    .viewer .feedback-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      align-items: center;
-    }
-
-    .viewer .feedback-row select,
-    .viewer .feedback-row input {
-      height: 34px;
-      padding: 0 10px;
-      border: 1px solid #c7d0ca;
-      border-radius: 6px;
-      background: #ffffff;
-      color: #132c25;
-      font: inherit;
-      font-size: 0.9rem;
-    }
-
-    .viewer .feedback-row input {
-      flex: 1 1 180px;
-      min-width: 140px;
-    }
-
-    .viewer .feedback-row select:focus,
-    .viewer .feedback-row input:focus {
-      outline: 2px solid rgba(16, 57, 47, 0.25);
-      outline-offset: 1px;
-      border-color: #10392f;
-    }
-
-    .viewer #feedback-submit {
-      height: 34px;
-      padding: 0 12px;
-      border: 1px solid #c7d0ca;
-      border-radius: 6px;
-      background: #f1f4f2;
-      color: #132c25;
-      font: inherit;
-      font-size: 0.9rem;
-      font-weight: 500;
-      cursor: pointer;
-    }
-
-    .viewer #feedback-submit:hover {
-      background: #e5ebe7;
-      border-color: #b4bfb8;
-    }
-
-    .viewer #feedback-submit:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-    }
-
-    .viewer #feedback-status {
-      margin-top: 6px;
-      font-size: 0.85rem;
-      color: #52645d;
-    }
-  </style>
   <script defer src="/vendor/ort.wasm.min.js"></script>
   <script defer src="/detector.js"></script><script defer src="/app.js"></script>
 </head>
@@ -95,4 +21,42 @@
         <p class="small" id="file-name">JPG, PNG or WebP</p>
         <label for="batch-photos">Multiple photos (batch)</label>
         <input type="file" id="batch-photos" accept="image/jpeg,image/png,image/webp" multiple>
-        <button type="button" id="run-batch
+        <button type="button" id="run-batch" disabled>Detect batch</button>
+        <p class="label">Try a sample</p>
+        <div id="samples" class="samples"></div>
+        <label for="confidence" class="threshold">Confidence threshold <output id="threshold">25%</output></label>
+        <input type="range" id="confidence" min="5" max="95" step="5" value="25">
+        <button id="detect" class="primary" disabled>Detect objects</button>
+        <div class="camera-controls" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px;">
+          <button type="button" id="camera-toggle">Start camera</button>
+          <label style="display:flex;gap:4px;align-items:center;font-size:13px;">
+            <input type="checkbox" id="camera-persist"> Save camera snapshots
+          </label>
+        </div>
+        <video id="camera-feed" playsinline muted hidden></video>
+        <p class="status" id="status" role="status" aria-live="polite">Loading detectors…</p>
+      </section>
+      <section class="viewer" aria-label="Preview and detections">
+        <div class="preview" id="preview"><p id="empty">Your photo will appear here.</p><canvas id="result" hidden aria-label="Photo with detection boxes"></canvas></div>
+        <div class="results"><div class="result-heading"><h2>Detections</h2><span id="count">0 objects</span></div><ul id="list"></ul></div>
+        <section class="feedback-card" aria-label="Report Incorrect Detection">
+          <h3>Report Incorrect Detection</h3>
+          <div class="feedback-row">
+            <select id="feedback-type" aria-label="Feedback type">
+              <option value="wrong_label">Wrong label</option>
+              <option value="false_positive">False detection</option>
+              <option value="missed_object">Missed object</option>
+              <option value="bad_box">Inaccurate box</option>
+            </select>
+            <input id="feedback-notes" type="text" placeholder="Optional details..." aria-label="Optional details">
+            <button id="feedback-submit" type="button">Submit Feedback</button>
+          </div>
+          <div id="feedback-status" role="status" aria-live="polite"></div>
+        </section>
+      </section>
+    </div>
+    <footer>Photos are processed in this browser.<a href="/credits.html">Photo and software credits</a></footer>
+  </main>
+  <script type="module" src="/ui-bridge.js"></script>
+</body>
+</html>
