@@ -474,7 +474,16 @@ function applyAuthGate(user) {
   document.querySelectorAll('#cv-nav-tabs .cv-pill').forEach((btn) => {
     btn.disabled = !signedIn;
   });
-  for (const id of ['detector', 'photo', 'confidence', 'detect']) {
+  for (const id of [
+    'detector',
+    'photo',
+    'batch-photos',
+    'run-batch',
+    'confidence',
+    'detect',
+    'camera-toggle',
+    'camera-persist'
+  ]) {
     const el = document.getElementById(id);
     if (el) el.disabled = !signedIn;
   }
@@ -485,6 +494,7 @@ function applyAuthGate(user) {
   if (signedIn) {
     setActiveTab('detector');
   } else {
+    window.AppCamera?.stop?.();
     const detectorMain = document.querySelector('#cv-workspace-wrap > main:not(#ui-view-panel)');
     const panel = document.getElementById('ui-view-panel');
     if (detectorMain) detectorMain.hidden = false;
@@ -623,6 +633,7 @@ async function initAuth() {
   };
 
   signOutBtn.onclick = async () => {
+    window.AppCamera?.stop?.();
     await supabase.auth.signOut();
     await sync();
   };
