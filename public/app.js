@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const controls = $("detector"), picker = $("photo"), preview = $("result");
 let models = [], photo = null, busy = false, imageTicket = 0, currentImageName = "";
-let cameraStream = null, cameraLoopId = null, cameraBusy = false;
+let cameraStream = null, cameraLoopId = null, cameraBusy = false, cameraFrameCanvas = null;
 
 function setBatchAndCameraDisabled(disabled) {
   const batchInput = $("batch-photos");
@@ -224,6 +224,20 @@ $("run-batch")?.addEventListener("click", async () => {
   } finally { busy = false; lock(); }
 });
 
+function captureVideoFrame(video) {
+  const w = video.videoWidth;
+  const h = video.videoHeight;
+  if (!w || !h) return null;
+  if (!cameraFrameCanvas) cameraFrameCanvas = document.createElement("canvas");
+  if (cameraFrameCanvas.width !== w || cameraFrameCanvas.height !== h) {
+    cameraFrameCanvas.width = w;
+    cameraFrameCanvas.height = h;
+  }
+  const ctx = cameraFrameCanvas.getContext("2d");
+  ctx.drawImage(video, 0, 0, w, h);
+  return { frame: cameraFrameCanvas, width: w, height: h };
+}
+
 function stopCamera() {
   if (cameraLoopId) {
     clearTimeout(cameraLoopId);
@@ -249,23 +263,26 @@ async function cameraTick() {
   if (!cameraBusy && video.readyState >= 2 && models.length) {
     cameraBusy = true;
     try {
-      const threshold = Number($("confidence").value) / 100;
-      const modelName = controls.value === "*" ? "all" : controls.value;
-      const saveSnapshot = Boolean($("camera-persist")?.checked);
-      const { boxes, inferenceMs } = await runDetectionOnSource(
-        video,
-        video.videoWidth,
-        video.videoHeight,
-        {
-          modelName,
-          threshold,
-          sourceName: "webcam",
-          mode: "camera",
-          persist: saveSnapshot
-        }
-      );
-      if (saveSnapshot) $("camera-persist").checked = false;
-      $("status").textContent = `Live camera (${Math.round(inferenceMs)} ms) — ${boxes.length} objects`;
+      const snap = captureVideoFrame(video);
+      if (snap) {
+        const threshold = Number($("confidence").value) / 100;
+        const modelName = controls.value === "*" ? "all" : controls.value;
+        const saveSnapshot = Boolean($("camera-persist")?.checked);
+        const { boxes, inferenceMs } = await runDetectionOnSource(
+          snap.frame,
+          snap.width,
+          snap.height,
+          {
+            modelName,
+            threshold,
+            sourceName: "webcam",
+            mode: "camera",
+            persist: saveSnapshot
+          }
+        );
+        if (saveSnapshot) $("camera-persist").checked = false;
+        $("status").textContent = `Live camera (${Math.round(inferenceMs)} ms) — ${boxes.length} objects`;
+      }
     } catch (e) {
       $("status").textContent = "Camera inference error: " + e.message;
     } finally {
