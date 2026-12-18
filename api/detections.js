@@ -1,9 +1,31 @@
 // api/detections.js
 const { getSupabaseAdmin } = require('../lib/supabaseServer');
 
+function getBearerToken(req) {
+  const header = req.headers.authorization || req.headers.Authorization || '';
+  if (!header.startsWith('Bearer ')) return null;
+  return header.slice(7).trim() || null;
+}
+
 module.exports = async function handler(req, res) {
   try {
     const supabase = getSupabaseAdmin();
+    const token = getBearerToken(req);
+
+    if (!token) {
+      return res.status(401).json({
+        error: 'Authentication required. Guest sessions stay local in the browser.'
+      });
+    }
+
+    const { data: authData, error: authError } = await supabase.auth.getUser(token);
+    if (authError || !authData?.user) {
+      return res.status(401).json({ error: 'Invalid or expired session token.' });
+    }
+
+    const user = authData.user;
+    const role = user.app_metadata?.role || user.user_metadata?.role || 'user';
+    const isAdmin = role === 'admin';
 
     if (req.method === 'GET') {
       const { model, label, q, limit = '50' } = req.query || {};
@@ -15,6 +37,9 @@ module.exports = async function handler(req, res) {
         .order('created_at', { ascending: false })
         .limit(safeLimit);
 
+      if (!isAdmin) {
+        query = query.eq('user_id', user.id);
+      }
       if (model && model !== 'all') {
         query = query.eq('model_name', model);
       }
@@ -26,16 +51,13 @@ module.exports = async function handler(req, res) {
       }
 
       const { data, error } = await query;
-      if (error) {
-        return res.status(500).json({ error: error.message });
-      }
+      if (error) return res.status(500).json({ error: error.message });
       return res.status(200).json({ detections: data || [] });
     }
 
     if (req.method === 'POST') {
       const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
       const {
-        user_id = null,
         model_name,
         source_name = 'upload',
         mode = 'single',
@@ -52,7 +74,7 @@ module.exports = async function handler(req, res) {
 
       const countNum = Number(object_count) || 0;
       const payload = {
-        user_id,
+        user_id: user.id,
         model_name,
         source_name,
         mode,
@@ -70,9 +92,7 @@ module.exports = async function handler(req, res) {
         .select()
         .single();
 
-      if (error) {
-        return res.status(500).json({ error: error.message });
-      }
+      if (error) return res.status(500).json({ error: error.message });
       return res.status(201).json({ detection: data });
     }
 
