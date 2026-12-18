@@ -81,13 +81,22 @@ $("confidence").addEventListener("input", () => {
 });
 async function persistDetectionRun({ modelName, threshold, inferenceMs, detections, imageName = "" }) {
   if (!window.AppPersistence?.saveRun) return;
+  const list = Array.isArray(detections) ? detections : [];
+  const count = list.length;
+  const labels = [...new Set(list.map(d => d.label).filter(Boolean))];
   try {
     await window.AppPersistence.saveRun({
       model_name: modelName || "all",
+      source_name: imageName || "upload",
+      mode: "single",
       confidence_threshold: Number(threshold ?? 0.25),
       inference_ms: Math.round(inferenceMs ?? 0),
-      objects_count: Array.isArray(detections) ? detections.length : 0,
-      detections: Array.isArray(detections) ? detections : [],
+      objects_count: count,
+      object_count: count,
+      no_object_detected: count === 0,
+      summary_labels: labels.join(", "),
+      detections: list,
+      detections_json: list,
       image_name: imageName
     });
   } catch (err) {
