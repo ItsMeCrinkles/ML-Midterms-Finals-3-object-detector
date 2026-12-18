@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const controls = $("detector"), picker = $("photo"), preview = $("result");
 let models = [], photo = null, busy = false, imageTicket = 0, currentImageName = "";
-let cameraStream = null, cameraLoopId = null, cameraBusy = false, cameraFrameCanvas = null;
+let cameraStream = null, cameraLoopId = null, cameraBusy = false, cameraFrameCanvas = null, cameraEpoch = 0;
 
 function setBatchAndCameraDisabled(disabled) {
   const batchInput = $("batch-photos");
@@ -129,13 +129,15 @@ async function persistDetectionRun({ modelName, threshold, inferenceMs, detectio
   }
 }
 
-async function runDetectionOnSource(source, width, height, { modelName, threshold, sourceName, mode, persist }) {
+async function runDetectionOnSource(source, width, height, { modelName, threshold, sourceName, mode, persist, epoch }) {
   const selection = controls.value === "*" ? models : models.filter(m => m.id === controls.value);
   const startedAt = performance.now();
   const boxes = [];
   for (const model of selection) {
+    if (epoch !== undefined && epoch !== cameraEpoch) return { boxes: [], inferenceMs: 0, aborted: true };
     boxes.push(...await Detector.run(source, model, threshold));
   }
+  if (epoch !== undefined && epoch !== cameraEpoch) return { boxes: [], inferenceMs: 0, aborted: true };
   const inferenceMs = performance.now() - startedAt;
   boxes.sort((a, b) => b.score - a.score);
   preview.hidden = false;
@@ -151,7 +153,7 @@ async function runDetectionOnSource(source, width, height, { modelName, threshol
       mode
     });
   }
-  return { boxes, inferenceMs };
+  return { boxes, inferenceMs, aborted: false };
 }
 
 $("detect").addEventListener("click", async () => {
@@ -238,37 +240,46 @@ function captureVideoFrame(video) {
   return { frame: cameraFrameCanvas, width: w, height: h };
 }
 
+function stopStreamTracks(stream) {
+  if (!stream || typeof stream.getTracks !== "function") return;
+  stream.getTracks().forEach(t => {
+    try { t.stop(); } catch {}
+  });
+}
+
 function stopCamera() {
+  cameraEpoch += 1;
+  cameraBusy = false;
   if (cameraLoopId) {
     clearTimeout(cameraLoopId);
     cameraLoopId = null;
   }
-  if (cameraStream) {
-    cameraStream.getTracks().forEach(t => t.stop());
-    cameraStream = null;
-  }
-  const video = $("camera-feed");
-  if (video) {
-    video.pause();
+  stopStreamTracks(cameraStream);
+  cameraStream = null;
+
+  document.querySelectorAll("video").forEach(video => {
+    stopStreamTracks(video.srcObject);
+    try { video.pause(); } catch {}
     video.srcObject = null;
     video.hidden = true;
-  }
+  });
+
   const toggle = $("camera-toggle");
   if (toggle) toggle.textContent = "Start camera";
 }
 
-async function cameraTick() {
+async function cameraTick(epoch = cameraEpoch) {
   const video = $("camera-feed");
-  if (!cameraStream || !video || video.hidden) return;
+  if (epoch !== cameraEpoch || !cameraStream || !video || video.hidden) return;
   if (!cameraBusy && video.readyState >= 2 && models.length) {
     cameraBusy = true;
     try {
       const snap = captureVideoFrame(video);
-      if (snap) {
+      if (snap && epoch === cameraEpoch) {
         const threshold = Number($("confidence").value) / 100;
         const modelName = controls.value === "*" ? "all" : controls.value;
         const saveSnapshot = Boolean($("camera-persist")?.checked);
-        const { boxes, inferenceMs } = await runDetectionOnSource(
+        const { boxes, inferenceMs, aborted } = await runDetectionOnSource(
           snap.frame,
           snap.width,
           snap.height,
@@ -277,19 +288,26 @@ async function cameraTick() {
             threshold,
             sourceName: "webcam",
             mode: "camera",
-            persist: saveSnapshot
+            persist: saveSnapshot,
+            epoch
           }
         );
-        if (saveSnapshot) $("camera-persist").checked = false;
-        $("status").textContent = `Live camera (${Math.round(inferenceMs)} ms) — ${boxes.length} objects`;
+        if (!aborted && epoch === cameraEpoch) {
+          if (saveSnapshot) $("camera-persist").checked = false;
+          $("status").textContent = `Live camera (${Math.round(inferenceMs)} ms) — ${boxes.length} objects`;
+        }
       }
     } catch (e) {
-      $("status").textContent = "Camera inference error: " + e.message;
+      if (epoch === cameraEpoch) {
+        $("status").textContent = "Camera inference error: " + e.message;
+      }
     } finally {
       cameraBusy = false;
     }
   }
-  cameraLoopId = setTimeout(cameraTick, 350);
+  if (epoch === cameraEpoch && cameraStream) {
+    cameraLoopId = setTimeout(() => cameraTick(epoch), 350);
+  }
 }
 
 $("camera-toggle")?.addEventListener("click", async () => {
@@ -302,18 +320,28 @@ $("camera-toggle")?.addEventListener("click", async () => {
     $("status").textContent = "Camera API not supported in this browser.";
     return;
   }
+  const epoch = ++cameraEpoch;
   try {
-    cameraStream = await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: { ideal: "environment" } },
       audio: false
     });
+    if (epoch !== cameraEpoch) {
+      stopStreamTracks(stream);
+      return;
+    }
+    cameraStream = stream;
     const video = $("camera-feed");
-    video.srcObject = cameraStream;
+    video.srcObject = stream;
     video.hidden = false;
     await video.play();
+    if (epoch !== cameraEpoch) {
+      stopCamera();
+      return;
+    }
     $("camera-toggle").textContent = "Stop camera";
     $("status").textContent = "Camera live…";
-    cameraTick();
+    cameraTick(epoch);
   } catch (e) {
     stopCamera();
     $("status").textContent = "Camera permission denied or unavailable: " + e.message;
